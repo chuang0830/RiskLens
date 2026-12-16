@@ -1,3 +1,4 @@
+import { account, accountKey, logout } from "./auth";
 import { PushGuide } from "./PushGuide";
 import { ZonePicker } from "./ZonePicker";
 import { Digest, local, zoneName, schedule } from "./Digest";
@@ -29,16 +30,13 @@ const defaults = {
 };
 type Prefs = typeof defaults;
 const demoKey = "risklens.preview.preferences.v1";
-const params = new URLSearchParams(location.search);
-const key =
-  params.has("setup") || params.has("portfolio")
-    ? "risklens.starter.preferences.v1"
-    : demoKey;
+
 export function usePreferences() {
+  const key = account ? accountKey("preferences") : demoKey;
   const [prefs, set] = useState<Prefs>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || "{}");
-      if (params.has("setup"))
+      if (account && !localStorage.getItem(key))
         saved.en =
           JSON.parse(localStorage.getItem(demoKey) || "{}").en ?? defaults.en;
       return { ...defaults, ...saved };
@@ -146,10 +144,12 @@ export function Preferences({
       <div className="profile">
         <UserRound size={24} />
         <div>
-          <h2>{t("預覽帳號", "Preview account")}</h2>
+          <h2>{account ? "Google" : t("預覽帳號", "Preview account")}</h2>
           <small>
-            {t("尚未連結 Google 帳號", "Google account not connected")}
+            {account?.email ??
+              t("尚未連結 Google 帳號", "Google account not connected")}
           </small>
+          {account && <button onClick={logout}>{t("登出", "Sign out")}</button>}
         </div>
       </div>
       <h3>

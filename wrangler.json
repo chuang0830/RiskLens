@@ -1,5 +1,5 @@
 {
   "name": "risklens-app",
   "compatibility_date": "2026-12-01",
-  "pages_build_output_dir": "./dist",
+  "pages_build_output_dir": "./dist"
 }

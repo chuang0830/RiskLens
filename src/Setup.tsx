@@ -1,3 +1,4 @@
+import { logout } from "./auth";
 import { PushGuide } from "./PushGuide";
 import { useState, useEffect } from "react";
 import { ArrowLeft, ArrowRight, Bell } from "lucide-react";
@@ -24,9 +25,7 @@ export function Setup() {
         <button
           className="circle"
           aria-label={t("返回", "Back")}
-          onClick={() =>
-            step === 1 ? location.assign("?welcome") : setStep(step - 1)
-          }
+          onClick={() => (step === 1 ? logout() : setStep(step - 1))}
         >
           <ArrowLeft size={20} />
         </button>

@@ -1,3 +1,4 @@
+import { accountKey } from "./auth";
 import { useState, useEffect } from "react";
 import { Bell } from "lucide-react";
 
@@ -48,9 +49,7 @@ function Preview({ en }: { en: boolean }) {
 
       <a
         href="?portfolio"
-        onClick={() =>
-          localStorage.setItem("risklens.preview.completed", "yes")
-        }
+        onClick={() => localStorage.setItem(accountKey("completed"), "yes")}
       >
         {preview ? t("開始使用", "Get started") : t("稍後再說", "Maybe later")}
       </a>

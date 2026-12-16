@@ -270,7 +270,41 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
   await expect(card.getByRole("switch", { name: "MSFT停損" })).toBeDisabled();
   await expect(card.getByRole("switch", { name: "MSFT停利" })).toBeChecked();
 });
+
+async function mockGoogle(p) {
+  let active = false;
+  await p.route("**/api/auth", (route) => {
+    const method = route.request().method();
+    if (method === "POST") active = route.request().postData() === "fixture";
+    if (method === "DELETE") active = false;
+    return route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(
+        active
+          ? {
+              id: "fixture",
+              email: "test@example.com",
+              expires: Math.floor(Date.now() / 1000) + 3600,
+            }
+          : null,
+      ),
+    });
+  });
+  await p.route("https://accounts.google.com/gsi/client", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: `
+ let callback;
+ window.google={accounts:{id:{initialize(options){callback=options.callback},renderButton(node,opts){
+ const b=document.createElement('button');b.textContent=opts.locale==='en'?'Sign in with Google':'使用 Google 登入';b.onclick=()=>callback({credential:'fixture'});node.append(b)
+ }}}}
+ `,
+    }),
+  );
+}
+
 test("welcome preview", async ({ page: p }) => {
+  await mockGoogle(p);
   await p.setViewportSize({ width: 390, height: 844 });
   await p.goto("http://127.0.0.1:5186/?welcome");
   await p.screenshot({ path: "screenshots/welcome.png" });
@@ -281,6 +315,7 @@ test("welcome preview", async ({ page: p }) => {
   await expect(p.getByText("Sign in with Google")).toBeVisible();
 });
 test("first visit without demo data", async ({ page: p }) => {
+  await mockGoogle(p);
   p.on("pageerror", (error) => {
     throw error;
   });
@@ -288,7 +323,8 @@ test("first visit without demo data", async ({ page: p }) => {
   await p.setViewportSize({ width: 390, height: 844 });
   await p.goto("http://127.0.0.1:5186/?welcome");
   const click = (name) => p.getByText(name, { exact: true }).click();
-  await click("使用 Google 登入（模擬）");
+  await click("使用 Google 登入");
+  await expect(p.locator(".setup")).toBeVisible();
   await p.screenshot({ path: "screenshots/setup.png" });
   await p.getByLabel("主要貨幣").selectOption("USD");
   await click("台股");
@@ -314,10 +350,10 @@ test("first visit without demo data", async ({ page: p }) => {
   await p.getByLabel("平均成本").fill("10");
   await click("儲存");
   await expect(p.locator("strong")).toHaveText("US$30.00");
-  await click("返回登入頁");
-  await click("使用 Google 登入（模擬）");
+  await click("登出");
+  await click("使用 Google 登入");
   await expect(p.locator("strong")).toHaveText("US$0.00");
-  await click("返回登入頁");
+  await click("登出");
   await click("體驗持倉首頁");
   await expect(p.locator("strong")).toHaveText("NT$363,086");
 });
@@ -327,6 +363,7 @@ for (const device of ["iPhone", "Android", "desktop", "standalone"]) {
       userAgent: device === "standalone" ? "iPhone" : device,
       viewport: { width: 390, height: 844 },
     });
+    await mockGoogle(p);
     p.setDefaultTimeout(3000);
     if (device === "standalone")
       await p.addInitScript(() =>
@@ -355,7 +392,7 @@ for (const device of ["iPhone", "Android", "desktop", "standalone"]) {
     await expect(p.locator(".welcome")).toBeVisible();
     await p.goto("http://127.0.0.1:5186/?setup");
     await expect(p.locator(".welcome")).toBeVisible();
-    await p.getByText("使用 Google 登入（模擬）").click();
+    await p.getByText("使用 Google 登入").click();
     await p.getByText("下一步").click();
     await p.getByText("稍後再說").click();
     await expect(p.locator(".empty")).toBeVisible();
@@ -422,6 +459,7 @@ test("compare language controls", async ({ page: p }) => {
 test("language selection carries from install to setup", async ({
   page: p,
 }) => {
+  await mockGoogle(p);
   await p.goto("http://127.0.0.1:5186/?install");
   await p.getByRole("button", { name: "EN", exact: true }).click();
   await p.reload();
@@ -429,6 +467,28 @@ test("language selection carries from install to setup", async ({
   await expect(
     p.getByRole("button", { name: "EN", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await p.getByText("Sign in with Google (demo)").click();
+  await p.getByText("Sign in with Google").click();
+  await expect(p.locator(".setup")).toBeVisible();
   await expect(p.getByLabel("Language")).toHaveValue("en");
+});
+
+test("auth endpoint rejects forged sessions and cross-origin requests", async ({
+  request,
+}) => {
+  const url = "http://127.0.0.1:5186/api/auth";
+  expect(await (await request.get(url)).json()).toBeNull();
+  const headers = { "X-RiskLens": "1", Origin: new URL(url).origin };
+  expect((await request.post(url, { headers, data: "forged" })).status()).toBe(
+    401,
+  );
+  expect(
+    (
+      await request.post(url, {
+        headers: { ...headers, Origin: "https://example.org" },
+        data: "forged",
+      })
+    ).status(),
+  ).toBe(403);
+  const out = await request.delete(url, { headers });
+  expect(out.headers()["set-cookie"]).toContain("Max-Age=0");
 });

@@ -1,3 +1,4 @@
+import { auth, accountKey, logout } from "./auth";
 import { LanguageCompare } from "./LanguageCompare";
 import { Install, mobileBrowser } from "./Install";
 import { Setup } from "./Setup";
@@ -526,10 +527,16 @@ function App({ fresh = false }: { fresh?: boolean }) {
           "Preview · Positions reset on reload",
         )}
       </p>
-      <a className="pill return-login" href="?welcome">
-        <ArrowLeft size={17} />
-        {t("返回登入頁", "Back to sign-in")}
-      </a>
+      {fresh ? (
+        <button className="pill return-login" onClick={logout}>
+          {t("登出", "Sign out")}
+        </button>
+      ) : (
+        <a className="pill return-login" href="?welcome">
+          <ArrowLeft size={17} />
+          {t("返回登入頁", "Back to sign-in")}
+        </a>
+      )}
       {action && (
         <Sheet title={action.title} close={dismiss}>
           {hidden && action.h ? (
@@ -557,21 +564,32 @@ function App({ fresh = false }: { fresh?: boolean }) {
   );
 }
 const params = new URLSearchParams(location.search);
-const signedInPreview =
-  sessionStorage.getItem("risklens.preview.session") === "yes";
-const completed = localStorage.getItem("risklens.preview.completed") === "yes";
-function entry() {
+async function entry() {
   if (params.has("languages")) return <LanguageCompare />;
   if (params.has("demo")) return <App />;
-  if (signedInPreview && (params.has("setup") || params.has("portfolio")))
-    return completed ? <App fresh /> : <Setup />;
+  if (params.has("install")) return <Install />;
+  const user = await auth().catch(() => null);
+  if (user) {
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) location.reload();
+    });
+    setTimeout(
+      () => location.replace("?welcome"),
+      Math.max(0, user.expires * 1000 - Date.now()),
+    );
+    return localStorage.getItem(accountKey("completed")) === "yes" ? (
+      <App fresh />
+    ) : (
+      <Setup />
+    );
+  }
   if (
-    params.has("install") ||
-    (!params.has("welcome") &&
-      mobileBrowser &&
-      localStorage.getItem("risklens.preview.web") !== "yes")
+    !params.has("welcome") &&
+    mobileBrowser &&
+    localStorage.getItem("risklens.preview.web") !== "yes"
   )
     return <Install />;
   return <Welcome />;
 }
-createRoot(document.getElementById("root")!).render(entry());
+const root = createRoot(document.getElementById("root")!);
+entry().then((view) => root.render(view));
