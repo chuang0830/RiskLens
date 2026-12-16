@@ -1,0 +1,575 @@
+import { LanguageCompare } from "./LanguageCompare";
+import { Install, mobileBrowser } from "./Install";
+import { Setup } from "./Setup";
+import { Welcome } from "./Welcome";
+import { useState, useRef, useEffect, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { ArrowLeft, Settings, Bell, Eye, EyeOff, Plus, X } from "lucide-react";
+import { AssetForm, History, Trade, type Action } from "./Forms";
+import {
+  checkLevels,
+  validLevel,
+  initial,
+  summary,
+  sides,
+  clean,
+  type Asset,
+} from "./ledger";
+import { markets, colors, demoRate, trend } from "./demo";
+import "./style.css";
+import {
+  Inbox,
+  Preferences,
+  usePreferences,
+  language,
+  labels,
+} from "./Preferences";
+const amount = (n: number, usd = false) =>
+  (usd ? "US$" : "NT$") +
+  (n / (usd ? demoRate : 1)).toLocaleString("en-US", {
+    minimumFractionDigits: usd ? 2 : 0,
+    maximumFractionDigits: usd ? 2 : 0,
+  });
+const sign = (n: number) => (n < 0 ? "−" : "+");
+const percent = (n: number) => sign(n) + Math.abs(n).toFixed(2) + "%";
+function Chart({
+  data,
+  en,
+  market,
+  hidden,
+  usd,
+}: {
+  en: boolean;
+  data: number[];
+  market: number;
+  hidden: boolean;
+  usd: boolean;
+}) {
+  const low = Math.floor(Math.min(...data)) - 2,
+    high = Math.ceil(Math.max(...data)) + 2;
+  const ticks = [high, (2 * high + low) / 3, (high + 2 * low) / 3, low];
+  const y = (v: number) => 9 + (169 * (high - v)) / (high - low);
+  const line = data.map((v, i) => [44 + (i * 306) / (data.length - 1), y(v)]);
+  const path = line.slice(1).reduce(
+    (d, [x, b], i) => {
+      const [a, c] = line[i],
+        mid = (x + a) / 2;
+      return d + " C" + mid + " " + c + " " + mid + " " + b + " " + x + " " + b;
+    },
+    "M" + line[0].join(" "),
+  );
+  return (
+    <section>
+      <h2>{en ? "Portfolio value" : "資產變化"}</h2>
+      <small>
+        {en ? (
+          "Daily close based on current holdings · Sep 17 – Dec 16, 2026"
+        ) : (
+          <>
+            以{market ? markets[market] : "全部"}目前持倉數量
+            {market ? "" : "與最新匯率"}回算每日收盤市值（2026-09-17 至
+            2026-12-16）
+          </>
+        )}
+      </small>
+      <svg
+        className="chart"
+        viewBox="0 0 358 200"
+        role="img"
+        aria-label="近 90 天回算市值走勢"
+      >
+        {ticks.map((v) => (
+          <g key={v}>
+            <text x="36" y={y(v) + 4} textAnchor="end">
+              {hidden
+                ? "•••"
+                : usd
+                  ? Math.round((v * 1000) / demoRate).toLocaleString("en-US")
+                  : Math.round(v) + "k"}
+            </text>
+            <path
+              d={"M44 " + y(v) + " H350"}
+              stroke="#283440"
+              strokeDasharray={v === low ? "" : "3 3"}
+            />
+          </g>
+        ))}
+        <path d={path} fill="none" stroke="#e8eef4" strokeWidth="2" />
+        {["09/23", "10/13", "11/04", "11/24", "12/16"].map((s, i) => (
+          <text key={s} x={65 + i * 69} y="194" textAnchor="middle">
+            {s}
+          </text>
+        ))}
+      </svg>
+    </section>
+  );
+}
+function Sheet({
+  title,
+  close,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <article>
+        <header>
+          <h2>{title}</h2>
+          <button aria-label="關閉" onClick={close}>
+            <X />
+          </button>
+        </header>
+        {children}
+      </article>
+    </dialog>
+  );
+}
+function App({ fresh = false }: { fresh?: boolean }) {
+  const [m, select] = useState(0),
+    [panel, open] = useState(""),
+    [read, mark] = useState(fresh),
+    [tests, record] = useState<string[]>([]),
+    [updated, refresh] = useState("2026年12月16日 下午5:34");
+  const { prefs, patch } = usePreferences();
+  const { en, hidden, base, visible } = prefs,
+    t = language(en);
+  const hide = (hidden: boolean) => patch({ hidden });
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [panel]);
+  const [holdings, update] = useState<Asset[]>(() => (fresh ? [] : initial())),
+    [action, edit] = useState<Action>(),
+    [changed, change] = useState(fresh);
+  const dismiss = () => edit(undefined);
+  function save(asset: Asset | null) {
+    const next = holdings.filter((h) => h.id !== action?.h?.id);
+    if (asset) next.push(checkLevels(asset));
+    if (!action?.h && asset && m) select(asset.m);
+    if (!asset || asset.entries !== action?.h?.entries) change(true);
+    update(
+      next.sort(
+        (a, b) =>
+          a.m - b.m ||
+          holdings.findIndex((h) => h.id === a.id) -
+            holdings.findIndex((h) => h.id === b.id),
+      ),
+    );
+    dismiss();
+  }
+  const summaries = markets.map((_, i) => summary(holdings, i));
+  const list = holdings.filter((h) => !m || m === h.m);
+  const usd = m === 0 ? base === "USD" : m !== 3;
+  const [total, day, dp, gain, gp] = summaries[m];
+  const show = (s: string) => (hidden ? "••••" : s);
+  const money = (n: number) => show(amount(n, usd));
+  const profit = (n: number, p?: number) => (
+    <span className={n >= 0 ? "up" : "down"}>
+      {show(sign(n) + amount(Math.abs(n), usd))}
+      {p !== undefined && "（" + percent(p) + "）"}
+    </span>
+  );
+  const rows = m
+    ? list.map((h, i) => ({
+        name: h.id,
+        value: h.value,
+        gain: h.gain,
+        color: [colors[m], "#887adc", "#cf8c4b", "#65b99f"][i % 4],
+      }))
+    : markets.slice(1).map((name, i) => ({
+        name: en ? labels[i + 1] : name,
+        value: summaries[i + 1][0],
+        gain: summaries[i + 1][3],
+        color: colors[i + 1],
+      }));
+
+  const close = () => open("");
+  if (panel === "通知中心")
+    return (
+      <Inbox
+        demo={!fresh}
+        zone={prefs.zone}
+        back={close}
+        en={en}
+        hidden={hidden}
+        tests={tests}
+      />
+    );
+  if (panel === "設定")
+    return (
+      <Preferences
+        back={close}
+        prefs={prefs}
+        patch={(v) => {
+          if (m && v.visible && !v.visible.includes(m)) select(0);
+          patch(v);
+        }}
+        test={() => {
+          record((old) => [new Date().toISOString(), ...old]);
+          mark(false);
+        }}
+      />
+    );
+  return (
+    <main>
+      <header>
+        <button
+          className="circle"
+          aria-label={t("設定", "Settings")}
+          onClick={() => open("設定")}
+        >
+          <Settings />
+        </button>
+        <h1>RiskLens</h1>
+        <button
+          className={"circle " + (read ? "" : "dot")}
+          aria-label={t("通知中心", "Notifications")}
+          onClick={() => {
+            mark(true);
+            open("通知中心");
+          }}
+        >
+          <Bell />
+        </button>
+      </header>
+      <nav>
+        {markets.map(
+          (name, i) =>
+            (!i || visible.includes(i)) && (
+              <button
+                key={name}
+                aria-pressed={m === i}
+                onClick={() => select(i)}
+              >
+                {en ? labels[i] : i === 2 ? "加密" : name}{" "}
+                <small>{holdings.filter((h) => !i || h.m === i).length}</small>
+              </button>
+            ),
+        )}
+      </nav>
+      <div className="summary">
+        <header>
+          <button
+            className="eye"
+            onClick={() => hide(!hidden)}
+            aria-label={hidden ? "顯示金額" : "隱藏金額"}
+          >
+            {en
+              ? m
+                ? labels[m] + " value"
+                : "Total assets"
+              : m
+                ? markets[m] + "市值"
+                : "總資產"}
+            {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
+          </button>
+          {!!list.length && (
+            <button
+              className="pill"
+              onClick={() =>
+                refresh("模擬更新 " + new Date().toLocaleTimeString("zh-TW"))
+              }
+            >
+              {t("更新報價", "Refresh")}
+            </button>
+          )}
+        </header>
+        <strong>{money(total)}</strong>
+        {!!list.length && (
+          <>
+            {" "}
+            <div>
+              {t("今日", "Today")}　{profit(day, dp)}
+            </div>
+            <header className="wrap">
+              <div>
+                {t("累積損益", "Total P&L")} {profit(gain, gp)}
+              </div>
+              {(!m || usd !== (base === "USD")) && (
+                <span>≈ {show(amount(total, !usd))}</span>
+              )}
+            </header>
+            <small>
+              {en
+                ? "Updated " +
+                  (updated.startsWith("2026")
+                    ? "Dec 16, 2026 17:34"
+                    : updated.slice(5))
+                : "報價更新於 " + updated}
+              　USD/TWD {demoRate.toFixed(3)}
+            </small>
+          </>
+        )}{" "}
+      </div>
+      {!list.length ? (
+        <section className="empty">
+          <div>
+            <img src="/risklens.svg" width="70" height="70" alt="" />
+          </div>
+          <h2>{t("尚未新增持倉", "No holdings yet")}</h2>
+          <p>
+            {t(
+              "新增持倉後，即可追蹤市值與設定提醒。",
+              "Add your first position to track its value and set price alerts.",
+            )}
+          </p>
+          <button
+            className="primary"
+            onClick={() => edit({ title: "新增持倉" })}
+          >
+            <Plus size={18} />
+            {t("新增第一筆持倉", "Add your first position")}
+          </button>
+        </section>
+      ) : (
+        <>
+          {changed ? (
+            <section>
+              <h2>{en ? "Portfolio value" : "資產變化"}</h2>
+              <small>
+                {t(
+                  "模擬持倉已變更，暫無對應歷史報價。",
+                  "No history for the edited portfolio.",
+                )}
+              </small>
+            </section>
+          ) : (
+            <Chart
+              data={trend(m, summaries)}
+              en={en}
+              market={m}
+              hidden={hidden}
+              usd={usd}
+            />
+          )}
+          <section>
+            <h2>
+              {en
+                ? m
+                  ? "Holdings mix"
+                  : "Market allocation"
+                : m
+                  ? m === 2
+                    ? "幣種占比"
+                    : "個股占比"
+                  : "市場占比"}
+            </h2>
+            <div className="bar">
+              {rows.map((r) => (
+                <i
+                  key={r.name}
+                  style={{ background: r.color, flex: r.value }}
+                />
+              ))}
+            </div>
+            {rows.map((r) => (
+              <div className="row" key={r.name}>
+                <div>
+                  <i style={{ background: r.color }} />
+                  {r.name}{" "}
+                  <span>{((100 * r.value) / (total || 1)).toFixed(1)}%</span>
+                </div>
+                <div>{money(r.value)}</div>
+                {profit(r.gain)}
+              </div>
+            ))}
+          </section>
+          <section>
+            <header>
+              <h2>
+                {t("持倉", "Holdings")}{" "}
+                <small>
+                  {list.length} {t("檔", "")}
+                </small>
+              </h2>
+              <button
+                className="primary"
+                onClick={() => edit({ title: "新增持倉" })}
+              >
+                <Plus size={17} />
+                {t("新增持倉", "Add position")}
+              </button>
+            </header>
+
+            {list.map((h, i) => (
+              <div key={h.id}>
+                {h.m !== list[i - 1]?.m && (
+                  <h3>
+                    <i style={{ background: colors[h.m] }} />
+                    {en ? labels[h.m] : markets[h.m]}
+                  </h3>
+                )}
+                <div className="holding">
+                  <header>
+                    <b>{h.id}</b>
+                    <small>{h.name}</small>
+                    <b>{money(h.value)}</b>
+                  </header>
+                  <div className="wrap">
+                    {show(h.price + " " + (h.m === 3 ? "TWD" : "USD"))}{" "}
+                    <span className={h.day > 0 ? "up" : "down"}>
+                      {percent(h.day)}
+                    </span>
+                    <span>
+                      {show(
+                        h.q +
+                          (en
+                            ? " × Cost "
+                            : (h.m === 2 ? " 顆" : " 股") + " × 成本 ") +
+                          h.cost,
+                      )}
+                    </span>
+                  </div>
+                  <div className="right">{profit(h.gain, h.pct)}</div>
+                  {sides.map((t) => {
+                    const key = h.id + t,
+                      a = validLevel(h.rules[t].price) ? h.rules[t] : undefined;
+                    return (
+                      <div className="alert" key={t}>
+                        <button
+                          onClick={() => edit({ title: "編輯 " + h.id, h })}
+                        >
+                          <b>
+                            {en ? (t === "停損" ? "Stop" : "Target") : t}{" "}
+                            {a ? (
+                              show((h.m === 3 ? "NT$" : "US$") + a.price)
+                            ) : (
+                              <span>{en ? "Not set" : "未設定"}</span>
+                            )}
+                          </b>
+                          <small>
+                            {a?.triggered ? (
+                              <em>
+                                {en ? "Triggered · Off" : "已觸發・已自動關閉"}
+                              </em>
+                            ) : en ? (
+                              a?.on ? (
+                                "Alert on"
+                              ) : (
+                                "Alert off"
+                              )
+                            ) : (
+                              "通知：" + (a?.on ? "開啟" : "關閉")
+                            )}
+                            {a
+                              ? (en ? " · " : "・距現價 ") +
+                                percent(
+                                  (Number(clean(h.price)) / Number(a.price) -
+                                    1) *
+                                    100,
+                                )
+                              : ""}
+                          </small>
+                        </button>
+                        <button
+                          className="switch"
+                          role="switch"
+                          aria-label={key}
+                          disabled={!a}
+                          aria-checked={!!a?.on}
+                          onClick={() =>
+                            a &&
+                            update(
+                              holdings.map((item) =>
+                                item !== h
+                                  ? item
+                                  : checkLevels({
+                                      ...h,
+                                      rules: {
+                                        ...h.rules,
+                                        [t]: { price: a.price, on: !a.on },
+                                      },
+                                    }),
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                  <div className="actions">
+                    <button onClick={() => edit({ title: "編輯 " + h.id, h })}>
+                      {t("編輯", "Edit")}
+                    </button>
+                    <button
+                      onClick={() =>
+                        edit({ title: "刪除持倉", h, remove: true })
+                      }
+                    >
+                      {t("刪除", "Delete")}
+                    </button>
+                  </div>
+                  <History h={h} edit={edit} show={show} />
+                </div>
+              </div>
+            ))}
+          </section>
+        </>
+      )}
+      <p>
+        {t(
+          "畫面預覽 · 模擬持倉重新整理後重設",
+          "Preview · Positions reset on reload",
+        )}
+      </p>
+      <a className="pill return-login" href="?welcome">
+        <ArrowLeft size={17} />
+        {t("返回登入頁", "Back to sign-in")}
+      </a>
+      {action && (
+        <Sheet title={action.title} close={dismiss}>
+          {hidden && action.h ? (
+            <p>請先在首頁顯示金額再操作。</p>
+          ) : action.h && (action.remove || action.index !== undefined) ? (
+            <Trade
+              h={action.h}
+              index={action.index}
+              remove={action.remove}
+              save={save}
+              close={dismiss}
+            />
+          ) : (
+            <AssetForm
+              h={action.h}
+              market={m || visible[0]}
+              prefs={prefs}
+              exists={(id) => holdings.some((h) => h.id === id)}
+              save={save}
+            />
+          )}
+        </Sheet>
+      )}
+    </main>
+  );
+}
+const params = new URLSearchParams(location.search);
+const signedInPreview =
+  sessionStorage.getItem("risklens.preview.session") === "yes";
+const completed = localStorage.getItem("risklens.preview.completed") === "yes";
+function entry() {
+  if (params.has("languages")) return <LanguageCompare />;
+  if (params.has("demo")) return <App />;
+  if (signedInPreview && (params.has("setup") || params.has("portfolio")))
+    return completed ? <App fresh /> : <Setup />;
+  if (
+    params.has("install") ||
+    (!params.has("welcome") &&
+      mobileBrowser &&
+      localStorage.getItem("risklens.preview.web") !== "yes")
+  )
+    return <Install />;
+  return <Welcome />;
+}
+createRoot(document.getElementById("root")!).render(entry());

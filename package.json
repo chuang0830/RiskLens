@@ -1,0 +1,25 @@
+{
+  "name": "risklens",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "decimal.js": "^10.6.0",
+    "lucide-react": "^0.560.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "prettier": "^3.6",
+    "typescript": "^5.9",
+    "vite": "^7.1"
+  }
+}

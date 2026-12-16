@@ -1,0 +1,435 @@
+import { test, expect } from "@playwright/test";
+test.use({ launchOptions: { channel: "chrome" } });
+test("mobile preview", async ({ page: p }) => {
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const click = (name) => p.getByRole("button", { name, exact: true }).click();
+  for (const width of [320, 375, 390]) {
+    await p.setViewportSize({ width, height: 844 });
+    for (const name of ["美股 2", "加密 1", "台股 2", "全部 5"]) {
+      await click(name);
+      expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBe(
+        width,
+      );
+    }
+  }
+  await expect(p.locator("strong")).toHaveText("NT$363,086");
+  await p.screenshot({ path: "screenshots/home.png" });
+  await p.evaluate(() => window.scrollTo(0, 825));
+  await p.screenshot({ path: "screenshots/holdings.png" });
+  await click("隱藏金額");
+  await expect(p.locator("main")).not.toContainText("363,086");
+  await click("顯示金額");
+  await click("設定");
+  await p.getByLabel("主要貨幣").selectOption("USD");
+  await click("返回");
+  await expect(p.locator("strong")).toContainText("US$");
+  await click("通知中心");
+  await click("返回");
+  const toggle = p.getByRole("switch", { name: "AAPL停損" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+});
+test("position lifecycle", async ({ page: p }) => {
+  p.setDefaultTimeout(3000);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const d = p.getByRole("dialog"),
+    click = (name) => d.getByRole("button", { name, exact: true }).click(),
+    fill = (s, v) => d.getByLabel(s).fill(v);
+  await p.getByText("新增持倉", { exact: true }).click();
+  await p.screenshot({ path: "screenshots/add.png" });
+  await fill("代號", "NVDA");
+  await fill("數量", "2");
+  await fill("平均成本", "100");
+  await d.getByRole("switch", { name: "風險報酬管理" }).click();
+  await expect(d.getByLabel("風險百分比")).toHaveValue("5");
+  await fill("風險百分比", "9");
+  await fill("風險報酬比", "2");
+  const toggle = d.getByRole("switch", { name: "風險報酬管理" });
+  await toggle.click();
+  await toggle.click();
+  await expect(d.getByLabel("風險百分比")).toHaveValue("5");
+  await expect(d.getByLabel("風險報酬比")).toHaveValue("3");
+  await expect(d.getByLabel("停損點")).toHaveValue("95");
+  await expect(d.getByLabel("停利點")).toHaveValue("115");
+  await d.getByRole("switch", { name: "停損通知" }).click();
+  await click("儲存");
+  const card = p.locator(".holding").filter({ hasText: "NVDA" });
+  await card.getByText("編輯", { exact: true }).first().click();
+  await expect(d.getByLabel("平均成本")).not.toBeEditable();
+  await p.screenshot({ path: "screenshots/edit.png" });
+  await click("儲存");
+  await card.locator("summary").click();
+  const trade = async (q, side) => {
+    await card.getByText("新增交易").click();
+    await click(side);
+    await fill("交易數量", q);
+    await fill("價格", "120");
+    await click("儲存交易");
+  };
+  await trade("2", "買入");
+  await expect(card.locator("footer")).toContainText("平均成本110");
+  await expect(card).toContainText("104.5");
+  await trade("5", "賣出");
+  await expect(d.getByRole("alert")).toContainText("超過");
+  await fill("交易數量", "1");
+  await click("儲存交易");
+  await expect(card.locator("footer")).toContainText("合計數量3");
+  await card.locator("tbody").last().getByText("編輯").click();
+  await fill("交易數量", "2");
+  await click("儲存交易");
+  await expect(card.locator("footer")).toContainText("合計數量2");
+  await card.locator("tbody").last().getByText("刪除").click();
+  await click("確認刪除");
+  await expect(card.locator("footer")).toContainText("合計數量4");
+  for (const width of [320, 360, 375, 390]) {
+    await p.setViewportSize({ width, height: 844 });
+    const date = card.locator("tbody").last().locator("td").first();
+    await expect(date).toHaveText(/^\d{4}-\d{2}-\d{2}$/);
+    expect(
+      await date.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return (
+          range.getClientRects().length === 1 &&
+          el.scrollWidth <= el.clientWidth
+        );
+      }),
+    ).toBe(true);
+  }
+  await card.scrollIntoViewIfNeeded();
+  await card.screenshot({ path: "screenshots/ledger.png" });
+  await card.locator(".actions").getByText("刪除").click();
+  await click("確認刪除");
+  await expect(card).toHaveCount(0);
+});
+test("settings and notification center", async ({ page: p }) => {
+  p.setDefaultTimeout(3000);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const click = (name) => p.getByRole("button", { name, exact: true }).click();
+  await click("通知中心");
+  await expect(p.locator(".inbox footer")).toHaveCount(0);
+  await p.screenshot({ path: "screenshots/inbox.png" });
+  await click("系統訊息");
+  await expect(p.locator(".notice")).toHaveCount(2);
+  await click("個股訊息");
+  await expect(p.locator(".notice")).toHaveCount(1);
+  await click("返回");
+  await click("設定");
+  await p.screenshot({ path: "screenshots/settings.png", fullPage: true });
+  await click("美股");
+  await p.getByLabel("外觀").selectOption("light");
+  await p.getByLabel("Risk %").fill("7");
+  await p.getByLabel("Reward ratio").fill("4");
+  await click("儲存預設值");
+  await click("送到通知中心");
+  await click("返回");
+  await expect(p.locator("nav")).not.toContainText("美股");
+  await click("通知中心");
+  await expect(p.locator(".notice")).toHaveCount(4);
+  await p.reload();
+  await click("新增持倉");
+  await p.getByRole("switch", { name: "風險報酬管理" }).click();
+  await expect(p.getByLabel("風險百分比")).toHaveValue("7");
+  await expect(p.getByLabel("風險報酬比")).toHaveValue("4");
+  await click("關閉");
+  const msft = p.locator(".holding").filter({ hasText: "MSFT" });
+  const edit = () => msft.locator(".actions").getByText("編輯").click();
+  await edit();
+  await p.getByRole("switch", { name: "風險報酬管理" }).click();
+  await expect(p.getByLabel("風險百分比")).toHaveValue("7");
+  await expect(p.getByLabel("風險報酬比")).toHaveValue("4");
+  await expect(p.getByLabel("停利點")).toHaveValue("537.6");
+  await p.getByLabel("風險百分比").fill("6");
+  await p.getByLabel("風險報酬比").fill("2");
+  await click("儲存");
+  await edit();
+  await expect(p.getByLabel("風險百分比")).toHaveValue("6");
+  await expect(p.getByLabel("風險報酬比")).toHaveValue("2");
+  await click("關閉");
+  await click("設定");
+  await p.getByLabel("語言").selectOption("en");
+  await click("Back");
+  await expect(p.locator(".summary")).toContainText("Total assets");
+});
+test("digest, system details and time zones", async ({ page: p }) => {
+  p.setDefaultTimeout(3000);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const click = (name) => p.getByRole("button", { name, exact: true }).click();
+  await click("設定");
+  await pickZone(p, "Asia/Taipei");
+  await expect(p.locator(".schedule")).toContainText("21:00");
+  await expect(p.locator(".schedule")).toContainText("22:00");
+  await p.locator(".schedule").screenshot({ path: "screenshots/schedule.png" });
+  await click("返回");
+  await click("通知中心");
+  await click("個股訊息");
+  await p.locator(".notice h2 button").click();
+  await expect(p.locator(".detail dl")).toHaveCount(3);
+  await expect(p.locator(".detail footer")).toHaveCount(0);
+  await p.screenshot({ path: "screenshots/digest.png" });
+  await p.setViewportSize({ width: 320, height: 720 });
+  expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+  await click("返回");
+  await click("系統訊息");
+  await p.locator(".notice h2 button").first().click();
+  const detail = p.locator(".detail article");
+  await expect(detail).toContainText("222.00");
+  await expect(detail).toContainText("停損通知不受影響");
+  await click("返回");
+  await click("AAPL 停損通知已觸發・已自動關閉");
+  await expect(detail).toContainText("停損通知：已觸發（已自動關閉）");
+  await expect(detail).toContainText("停損點 US$195.00");
+  await expect(detail).toContainText("停利通知不受影響");
+  await expect(detail).toContainText("打開停損開關");
+  await click("返回");
+  await click("返回");
+  await click("設定");
+  await pickZone(p, "America/New_York");
+  await p.getByLabel("加密貨幣排程").selectOption("daily");
+  await p.getByLabel("每日時間").fill("07:30");
+  await click("返回");
+  await click("通知中心");
+  await expect(p.locator(".kind2 time")).toHaveText("19:29");
+});
+test("fixed zone survives device mode", async ({ page: p }) => {
+  p.setDefaultTimeout(3000);
+  await p.setViewportSize({ width: 320, height: 720 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const settings = () =>
+    p.getByRole("button", { name: "設定", exact: true }).click();
+  await settings();
+  const zone = p.getByRole("button", { name: "通知時區" }),
+    mode = p.getByLabel("時區模式");
+  await pickZone(p, "Asia/Taipei");
+  await p.getByLabel("加密貨幣排程").selectOption("daily");
+  await expect(p.locator(".daily-preview")).toContainText("台北時間 08:30");
+  await p
+    .locator("article")
+    .filter({ hasText: "手機推播" })
+    .screenshot({ path: "screenshots/timezone.png" });
+  await pickZone(p, "Asia/Tokyo");
+  await mode.selectOption("device");
+  await expect(zone).toBeDisabled();
+  await p.reload();
+  await settings();
+  await expect(mode).toHaveValue("device");
+  await mode.selectOption("fixed");
+  await expect(p.locator(".daily-preview")).toContainText("東京時間 08:30");
+});
+async function pickZone(p, id) {
+  await p.getByRole("button", { name: "通知時區" }).click();
+  await p.getByRole("searchbox").fill(id);
+  await p.getByRole("button", { name: id, exact: true }).click();
+}
+test("zone search", async ({ page: p }) => {
+  await p.setViewportSize({ width: 320, height: 720 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  await p.getByRole("button", { name: "通知時區" }).click();
+  const list = p.locator(".zones button[aria-pressed]");
+  console.log("Available zones", await list.count());
+  expect(await list.count()).toBeGreaterThan(300);
+  for (const term of ["巴黎", "Paris", "UTC+08:00"]) {
+    await p.getByRole("searchbox").fill(term);
+    expect(await list.count()).toBeGreaterThan(0);
+  }
+  await p.getByRole("searchbox").fill("新加坡");
+  await p.getByRole("button", { name: "Asia/Singapore" }).click();
+  await expect(p.locator(".zoneButton")).toContainText("Singapore");
+});
+test("edit requires a valid level per notification", async ({ page: p }) => {
+  p.setDefaultTimeout(3000);
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const card = p.locator(".holding").filter({ hasText: "MSFT" });
+  await expect(card.getByRole("switch", { name: "MSFT停損" })).toBeDisabled();
+  await card.locator(".actions").getByText("編輯").click();
+  const d = p.getByRole("dialog"),
+    stop = d.getByRole("switch", { name: "停損通知" }),
+    target = d.getByRole("switch", { name: "停利通知" }),
+    price = d.getByLabel("停損點");
+  await expect(stop).toBeDisabled();
+  await expect(target).toBeDisabled();
+  for (const v of ["0", "-1", "abc"]) {
+    await price.fill(v);
+    await expect(stop).toBeDisabled();
+  }
+  await price.fill("500");
+  await stop.click();
+  await expect(target).toBeDisabled();
+  await d.getByLabel("停利點").fill("700");
+  await target.click();
+  await price.clear();
+  await expect(stop).toBeDisabled();
+  await expect(stop).not.toBeChecked();
+  await expect(target).toBeChecked();
+  await d.getByText("儲存", { exact: true }).click();
+  await expect(card.getByRole("switch", { name: "MSFT停損" })).toBeDisabled();
+  await expect(card.getByRole("switch", { name: "MSFT停利" })).toBeChecked();
+});
+test("welcome preview", async ({ page: p }) => {
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto("http://127.0.0.1:5186/?welcome");
+  await p.screenshot({ path: "screenshots/welcome.png" });
+  await p.getByRole("button", { name: "EN", exact: true }).click();
+  await p.getByText("Explore demo portfolio").click();
+  await expect(p.locator(".summary")).toBeVisible();
+  await p.getByRole("link", { name: "Back to sign-in" }).click();
+  await expect(p.getByText("Sign in with Google")).toBeVisible();
+});
+test("first visit without demo data", async ({ page: p }) => {
+  p.on("pageerror", (error) => {
+    throw error;
+  });
+  p.setDefaultTimeout(3000);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.goto("http://127.0.0.1:5186/?welcome");
+  const click = (name) => p.getByText(name, { exact: true }).click();
+  await click("使用 Google 登入（模擬）");
+  await p.screenshot({ path: "screenshots/setup.png" });
+  await p.getByLabel("主要貨幣").selectOption("USD");
+  await click("台股");
+  await click("下一步");
+  await p.getByRole("button", { name: "返回" }).click();
+  await expect(p.getByLabel("主要貨幣")).toHaveValue("USD");
+  await click("下一步");
+  await expect(p.getByText(/如何開啟|收合|加入主畫面|尚未串接/)).toHaveCount(0);
+  await expect(p.getByText("稍後再說")).toBeVisible();
+  await p.screenshot({ path: "screenshots/notifications.png", fullPage: true });
+  await click("開啟手機推播");
+  await expect(p.getByRole("status")).toContainText("允許");
+  await click("開始使用");
+  await expect(p.locator("strong")).toHaveText("US$0.00");
+  await expect(p.locator("nav")).not.toContainText("台股");
+  await p.screenshot({ path: "screenshots/empty.png" });
+  await p.getByRole("button", { name: "通知中心" }).click();
+  await expect(p.locator(".notice")).toHaveCount(0);
+  await click("返回");
+  await click("新增第一筆持倉");
+  await p.getByLabel("代號").fill("ABC");
+  await p.getByLabel("數量").fill("3");
+  await p.getByLabel("平均成本").fill("10");
+  await click("儲存");
+  await expect(p.locator("strong")).toHaveText("US$30.00");
+  await click("返回登入頁");
+  await click("使用 Google 登入（模擬）");
+  await expect(p.locator("strong")).toHaveText("US$0.00");
+  await click("返回登入頁");
+  await click("體驗持倉首頁");
+  await expect(p.locator("strong")).toHaveText("NT$363,086");
+});
+for (const device of ["iPhone", "Android", "desktop", "standalone"]) {
+  test("entry " + device, async ({ browser }) => {
+    const p = await browser.newPage({
+      userAgent: device === "standalone" ? "iPhone" : device,
+      viewport: { width: 390, height: 844 },
+    });
+    p.setDefaultTimeout(3000);
+    if (device === "standalone")
+      await p.addInitScript(() =>
+        Object.defineProperty(navigator, "standalone", { value: true }),
+      );
+    await p.goto("http://127.0.0.1:5186/");
+    if (device === "iPhone" || device === "Android") {
+      await expect(p.locator(".install")).toContainText(
+        device === "iPhone" ? "Safari" : "Chrome",
+      );
+      if (device === "iPhone")
+        await p.screenshot({ path: "screenshots/install.png" });
+      if (device === "Android") {
+        await p.evaluate(() =>
+          window.dispatchEvent(
+            Object.assign(new Event("beforeinstallprompt"), {
+              prompt: async () => {},
+              userChoice: Promise.resolve({ outcome: "dismissed" }),
+            }),
+          ),
+        );
+        await p.getByText("安裝 RiskLens", { exact: true }).click();
+      }
+      await p.getByText("繼續使用網頁版").click();
+    }
+    await expect(p.locator(".welcome")).toBeVisible();
+    await p.goto("http://127.0.0.1:5186/?setup");
+    await expect(p.locator(".welcome")).toBeVisible();
+    await p.getByText("使用 Google 登入（模擬）").click();
+    await p.getByText("下一步").click();
+    await p.getByText("稍後再說").click();
+    await expect(p.locator(".empty")).toBeVisible();
+    await p.close();
+  });
+}
+test("notification permission retry in settings", async ({ page: p }) => {
+  await p.addInitScript(() => {
+    let permission = "default",
+      calls = 0;
+    Object.defineProperty(window, "Notification", {
+      value: {
+        get permission() {
+          return permission;
+        },
+        async requestPermission() {
+          return (permission = ++calls === 1 ? "default" : "granted");
+        },
+      },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  const allow = p.getByRole("button", { name: "允許推播" });
+  await allow.click();
+  await expect(p.locator(".push-guide")).toContainText("請再試一次");
+  await allow.click();
+  await expect(p.locator(".push-guide")).toContainText("已允許通知");
+});
+test("blocked notifications can be rechecked", async ({ page: p }) => {
+  await p.addInitScript(() => {
+    Object.defineProperty(window, "Notification", {
+      value: {
+        permission: "denied",
+        requestPermission() {
+          throw Error("blocked");
+        },
+      },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  await expect(p.locator(".push-guide")).toContainText("通知已封鎖");
+  await p.evaluate(() =>
+    Object.defineProperty(Notification, "permission", { value: "granted" }),
+  );
+  await p.getByRole("button", { name: "重新檢查權限" }).click();
+  await expect(p.locator(".push-guide")).toContainText("已允許通知");
+});
+test("compare language controls", async ({ page: p }) => {
+  await p.setViewportSize({ width: 840, height: 740 });
+  await p.goto("http://127.0.0.1:5186/?languages");
+  await p.locator(".lang-picker>button").click();
+  await p.screenshot({ path: "screenshots/languages.png", fullPage: true });
+  await p.getByRole("button", { name: "English", exact: true }).click();
+  await expect(p.locator(".identity p").first()).toContainText("Track");
+  await p.getByText("繁中", { exact: true }).click();
+  await expect(p.locator(".identity p").last()).toContainText("掌握");
+  await p.setViewportSize({ width: 320, height: 720 });
+  expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+});
+test("language selection carries from install to setup", async ({
+  page: p,
+}) => {
+  await p.goto("http://127.0.0.1:5186/?install");
+  await p.getByRole("button", { name: "EN", exact: true }).click();
+  await p.reload();
+  await p.getByText("Continue in browser").click();
+  await expect(
+    p.getByRole("button", { name: "EN", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await p.getByText("Sign in with Google (demo)").click();
+  await expect(p.getByLabel("Language")).toHaveValue("en");
+});

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+test-results/
+
+# Generated preview screenshots and reports
+/screenshots/
+playwright-report/
+
+# Local Worker data and credentials
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+.DS_Store
