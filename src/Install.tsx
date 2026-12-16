@@ -60,7 +60,7 @@ export function Install() {
         <LanguageSwitch en={prefs.en} set={(en) => patch({ en })} />
       </header>
       <div className="phone">
-        <img src="/apple-touch-icon.png" alt="" width="88" height="88" />
+        <img src="/apple-touch-icon.png?v=2" alt="" width="88" height="88" />
       </div>
       <h1>{t("將 RiskLens 加入主畫面", "Add RiskLens to your home screen")}</h1>
       <p>

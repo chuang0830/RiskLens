@@ -1,5 +1,4 @@
 import { test, expect } from "@playwright/test";
-test.use({ launchOptions: { channel: "chrome" } });
 test("mobile preview", async ({ page: p }) => {
   await p.goto("http://127.0.0.1:5186/?demo");
   const click = (name) => p.getByRole("button", { name, exact: true }).click();

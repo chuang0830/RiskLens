@@ -291,7 +291,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
           <>
             {" "}
             <div>
-              {t("今日", "Today")}　{profit(day, dp)}
+              {t("今日", "Today")}
+              {"　"}
+              {profit(day, dp)}
             </div>
             <header className="wrap">
               <div>
@@ -308,7 +310,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
                     ? "Dec 16, 2026 17:34"
                     : updated.slice(5))
                 : "報價更新於 " + updated}
-              　USD/TWD {demoRate.toFixed(3)}
+              {"　"}USD/TWD {demoRate.toFixed(3)}
             </small>
           </>
         )}{" "}
