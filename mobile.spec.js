@@ -272,6 +272,19 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
 });
 
 async function mockGoogle(p) {
+  await p.route("**/trade-plans/quote?*", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          price: 12,
+          previous: 10,
+          name: "ABC",
+          time: Date.now(),
+          source: "test",
+        },
+      },
+    }),
+  );
   await p.route("**/trade-plans/exchange-rates", (route) =>
     route.fulfill({
       json: { data: { USD: "31", USDT: null, date: "2026-12-17" } },
@@ -373,12 +386,12 @@ test("first visit without demo data", async ({ page: p }) => {
   await p.getByLabel("數量").fill("3");
   await p.getByLabel("平均成本").fill("10");
   await click("儲存");
-  await expect(p.locator("strong")).toHaveText("US$30.00");
+  await expect(p.locator("strong")).toHaveText("US$36.00");
   await click("登出");
   await click("使用 Google 登入");
-  await expect(p.locator("strong")).toHaveText("US$30.00");
+  await expect(p.locator("strong")).toHaveText("US$36.00");
   await p.reload();
-  await expect(p.locator("strong")).toHaveText("US$30.00");
+  await expect(p.locator("strong")).toHaveText("US$36.00");
   await click("登出");
   await click("體驗持倉首頁");
   await expect(p.locator("strong")).toHaveText("NT$363,086");
@@ -741,6 +754,20 @@ test("signed-in settings and positions persist in isolated local D1", async ({
         json: { data: { USD: fx, USDT: null, date: "2026-12-17" } },
       }),
     );
+    let price = 110;
+    await p.route("**/trade-plans/quote?*", (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            price,
+            previous: 100,
+            time: Date.now(),
+            name: "NVIDIA",
+            source: "test",
+          },
+        },
+      }),
+    );
     const db = proxy.env.DB;
     const account = {
       id: "mobile-test",
@@ -792,19 +819,20 @@ test("signed-in settings and positions persist in isolated local D1", async ({
     await p.reload();
     await expect(p.locator("html")).toHaveAttribute("data-theme", "light");
     const total = p.locator(".summary strong");
-    await expect(total).toHaveText("NT$6,300");
-    await expect(p.locator(".summary")).toContainText("US$200.00");
+    await expect(total).toHaveText("NT$6,930");
+    await expect(p.locator(".summary")).toContainText("US$220.00");
     fx = null;
-    await click("更新匯率");
+    await click("更新報價");
     await expect(p.locator(".summary")).toContainText("匯率暫時無法取得");
     await expect(total).toHaveText("—");
     await p.locator("main > nav").getByRole("button", { name: /美股/ }).click();
-    await expect(total).toHaveText("US$200.00");
+    await expect(total).toHaveText("US$220.00");
+    price = 120;
     fx = "33";
-    await click("更新匯率");
-    await expect(p.locator(".summary")).toContainText("NT$6,600");
+    await click("更新報價");
+    await expect(p.locator(".summary")).toContainText("NT$7,920");
     await p.locator("main > nav").getByRole("button", { name: /全部/ }).click();
-    await expect(total).toHaveText("NT$6,600");
+    await expect(total).toHaveText("NT$7,920");
     const card = p.locator(".holding").filter({ hasText: "NVDA" });
     await expect(card.getByRole("switch", { name: /停損/ })).toBeChecked();
     await card.getByText("編輯", { exact: true }).first().click();
@@ -815,4 +843,69 @@ test("signed-in settings and positions persist in isolated local D1", async ({
   } finally {
     await proxy.dispose();
   }
+});
+
+test("mixed live quotes never include cost as a missing market price", async ({
+  page: p,
+}) => {
+  const prices = { US: 10, CRYPTO: 20, TW: 100 };
+  const holdings = ["US", "CRYPTO", "TW"].map((_, i) => ({
+    m: i + 1,
+    id: ["ABC", "ABC", "2330"][i],
+    price: "5",
+    risk: "",
+    ratio: "3",
+    rules: { 停損: { price: "", on: false }, 停利: { price: "", on: false } },
+    entries: [{ side: "初始", date: "", price: "5", quantity: "1" }],
+  }));
+  await p.route("**/api/auth", (r) =>
+    r.fulfill({
+      json: {
+        id: "test",
+        email: "test@example.com",
+        expires: Date.now() / 1000 + 3600,
+      },
+    }),
+  );
+  await p.route("**/api/v1/portfolio", (r) =>
+    r.fulfill({
+      json: {
+        revision: r.request().method() === "GET" ? 0 : 1,
+        completed: true,
+        prefs: null,
+        holdings,
+      },
+    }),
+  );
+  await p.route("**/trade-plans/exchange-rates", (r) =>
+    r.fulfill({ json: { data: { USD: "30", date: "2026-12-17" } } }),
+  );
+  await p.route("**/trade-plans/quote?*", (r) => {
+    const market = new URL(r.request().url()).searchParams.get("market");
+    return prices[market]
+      ? r.fulfill({
+          json: {
+            data: {
+              price: prices[market],
+              previous: prices[market] / 2,
+              time: Date.now(),
+              name: market,
+              source: "test",
+            },
+          },
+        })
+      : r.fulfill({ status: 503 });
+  });
+  await p.goto("http://127.0.0.1:5186/?portfolio");
+  const total = p.locator(".summary strong");
+  await expect(total).toHaveText("NT$1,000");
+  await expect(p.locator(".summary")).toContainText("+NT$500");
+  await expect(p.locator(".summary")).toContainText("+NT$695");
+  prices.CRYPTO = null;
+  await p.getByRole("button", { name: "更新報價" }).click();
+  await expect(total).toHaveText("—");
+  await expect(p.locator(".summary")).not.toContainText("≈");
+  await expect(p.locator(".holding").nth(1)).toContainText("無報價");
+  await p.locator("main > nav").getByRole("button", { name: /台股/ }).click();
+  await expect(total).toHaveText("NT$100");
 });

@@ -1,3 +1,4 @@
+import { useQuotes, assetKey } from "./quotes";
 import { useRates } from "./rates";
 import { load, restored, saveHolding, logout } from "./storage";
 import { auth } from "./auth";
@@ -12,6 +13,7 @@ import { AssetForm, History, Trade, type Action } from "./Forms";
 import {
   convert,
   checkLevels,
+  markToMarket,
   validLevel,
   initial,
   summary,
@@ -143,7 +145,7 @@ function Sheet({
     </dialog>
   );
 }
-const assetKey = (h: Asset) => h.m + ":" + h.id;
+
 function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
     [panel, open] = useState(""),
@@ -162,6 +164,13 @@ function App({ fresh = false }: { fresh?: boolean }) {
     ),
     [action, edit] = useState<Action>(),
     [changed, change] = useState(fresh);
+  const { rate, date, loading, reload, attempt } = useRates(fresh);
+  const { quotes, pending } = useQuotes(holdings, fresh, attempt);
+  const check = (asset: Asset) =>
+    checkLevels(
+      asset,
+      fresh ? (quotes[assetKey(asset)]?.price.toString() ?? null) : asset.price,
+    );
   const dismiss = () => edit(undefined);
   function update(next: Asset[]) {
     if (fresh) {
@@ -177,7 +186,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
     const next = holdings.filter(
       (h) => !previous || assetKey(h) !== assetKey(previous),
     );
-    if (asset) next.push(checkLevels(asset));
+    if (asset) next.push(check(asset));
     if (!action?.h && asset && m) select(asset.m);
     if (!asset || asset.entries !== action?.h?.entries) change(true);
     update(
@@ -190,13 +199,22 @@ function App({ fresh = false }: { fresh?: boolean }) {
     );
     dismiss();
   }
-  const { rate, date, loading, reload } = useRates(fresh);
+
   const list = holdings.filter((h) => !m || m === h.m);
   const usd = m === 0 ? base === "USD" : m !== 3;
-  const available = list.every(
-    (h) => rate || (h.m !== 3) === usd || !Number(h.q),
+  const pricesReady =
+    !fresh || list.every((h) => !Number(h.q) || quotes[assetKey(h)]);
+  const marked = new Map(
+    holdings.map((h) => {
+      const q = quotes[assetKey(h)];
+      return [h, !fresh ? h : q ? markToMarket(h, q) : null] as const;
+    }),
   );
-  const valued = holdings
+  const available =
+    pricesReady &&
+    list.every((h) => rate || (h.m !== 3) === usd || !Number(h.q));
+  const valued = [...marked.values()]
+    .filter((h): h is Asset => !!h)
     .map((h) => convert(h, usd, rate))
     .filter((h): h is Asset => h !== null);
   const summaries = markets.map((_, i) => summary(valued, i));
@@ -308,7 +326,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
           {!!list.length && (
             <button
               className="pill"
-              disabled={fresh && loading}
+              disabled={fresh && (loading || pending)}
               onClick={() =>
                 fresh
                   ? reload()
@@ -317,7 +335,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
                     )
               }
             >
-              {fresh ? t("更新匯率", "Refresh FX") : t("更新報價", "Refresh")}
+              {t("更新報價", "Refresh quotes")}
             </button>
           )}
         </header>
@@ -335,7 +353,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
                 {t("累積損益", "Total P&L")}{" "}
                 {available ? profit(gain, gp) : "—"}
               </div>
-              {rate && (!m || usd !== (base === "USD")) && (
+              {available && rate && (!m || usd !== (base === "USD")) && (
                 <span>
                   ≈ {show(amount(usd ? total * rate : total / rate, !usd))}
                 </span>
@@ -343,11 +361,16 @@ function App({ fresh = false }: { fresh?: boolean }) {
             </header>
             <small>
               {fresh
-                ? loading
-                  ? t("讀取匯率中…", "Loading FX…")
-                  : rate
-                    ? t("模擬報價", "Simulated prices") + " · " + (date ?? "")
-                    : t("匯率暫時無法取得", "FX unavailable")
+                ? pending || loading
+                  ? t("讀取報價中…", "Loading quotes…")
+                  : !pricesReady
+                    ? t(
+                        "部分報價無法取得，請重試",
+                        "Some quotes unavailable. Try again.",
+                      )
+                    : rate
+                      ? t("匯率日期", "FX date") + " · " + (date ?? "")
+                      : t("匯率暫時無法取得", "FX unavailable")
                 : en
                   ? "Updated " +
                     (updated.startsWith("2026")
@@ -466,7 +489,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
             </header>
 
             {list.map((h, i) => {
-              const display = convert(h, usd, rate);
+              const priced = marked.get(h);
+              const quote = quotes[assetKey(h)];
+              const display = priced && convert(priced, usd, rate);
               return (
                 <div key={assetKey(h)}>
                   {h.m !== list[i - 1]?.m && (
@@ -479,20 +504,28 @@ function App({ fresh = false }: { fresh?: boolean }) {
                     <header>
                       <b>{h.id}</b>
                       <small>
-                        {en && h.synthetic
-                          ? "Price based on initial cost"
-                          : h.name}
+                        {priced
+                          ? en && priced.synthetic
+                            ? "Price based on initial cost"
+                            : priced.name
+                          : pending
+                            ? t("讀取中…", "Loading…")
+                            : t("無報價", "Unavailable")}
                       </small>
                       <b>
                         {display
                           ? money(display.value)
-                          : show(amount(h.value, h.m !== 3))}
+                          : priced
+                            ? show(amount(priced.value, h.m !== 3))
+                            : "—"}
                       </b>
                     </header>
                     <div className="wrap">
-                      {show(h.price + " " + (h.m === 3 ? "TWD" : "USD"))}{" "}
-                      <span className={h.day > 0 ? "up" : "down"}>
-                        {percent(h.day)}
+                      {priced
+                        ? show(priced.price + " " + (h.m === 3 ? "TWD" : "USD"))
+                        : "—"}{" "}
+                      <span className={(priced?.day ?? 0) > 0 ? "up" : "down"}>
+                        {priced ? percent(priced.day) : ""}
                       </span>
                       <span>
                         {show(
@@ -504,8 +537,25 @@ function App({ fresh = false }: { fresh?: boolean }) {
                         )}
                       </span>
                     </div>
+                    {quote && (
+                      <small>
+                        {quote.source} ·{" "}
+                        {new Date(quote.time).toLocaleString(
+                          en ? "en-GB" : "zh-TW",
+                          {
+                            timeZone: prefs.zone,
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hour12: false,
+                            timeZoneName: "short",
+                          },
+                        )}
+                      </small>
+                    )}
                     <div className="right">
-                      {display ? profit(display.gain, h.pct) : "—"}
+                      {display ? profit(display.gain, display.pct) : "—"}
                     </div>
                     {sides.map((t) => {
                       const key = h.id + t,
@@ -546,10 +596,11 @@ function App({ fresh = false }: { fresh?: boolean }) {
                               ) : (
                                 "通知：" + (a?.on ? "開啟" : "關閉")
                               )}
-                              {a
+                              {a && priced
                                 ? (en ? " · " : "・距現價 ") +
                                   percent(
-                                    (Number(clean(h.price)) / Number(a.price) -
+                                    (Number(clean(priced.price)) /
+                                      Number(a.price) -
                                       1) *
                                       100,
                                   )
@@ -575,7 +626,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
                                 holdings.map((item) =>
                                   item !== h
                                     ? item
-                                    : checkLevels({
+                                    : check({
                                         ...h,
                                         rules: {
                                           ...h.rules,
@@ -620,8 +671,8 @@ function App({ fresh = false }: { fresh?: boolean }) {
       <p>
         {fresh
           ? t(
-              "個股與加密貨幣報價為模擬資料，尚未啟用推播。",
-              "Asset prices are simulated. Push is not active yet.",
+              "報價可能延遲，休市時顯示最近成交價。尚未啟用推播。",
+              "Prices may be delayed. Closed markets show the last trade. Push is not active yet.",
             )
           : t(
               "畫面預覽 · 模擬持倉重新整理後重設",

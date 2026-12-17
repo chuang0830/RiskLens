@@ -1,3 +1,4 @@
+import { onRequest as quote } from "./functions/api/v1/trade-plans/quote.js";
 import { defineConfig, loadEnv } from "vite";
 import { onRequest } from "./functions/api/auth.js";
 import { onRequest as portfolio } from "./functions/api/v1/portfolio.js";
@@ -28,6 +29,7 @@ export default defineConfig(({ mode }) => {
             ["/api/v1/portfolio", portfolio],
             ["/api/v1/trade-plans/asset-catalog", catalog],
             ["/api/v1/trade-plans/exchange-rates", rates],
+            ["/api/v1/trade-plans/quote", quote],
           ]);
           let proxy;
           server.httpServer?.once("close", async () => {

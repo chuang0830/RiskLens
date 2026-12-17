@@ -33,6 +33,7 @@ export function useRates(live: boolean) {
     rate: live ? Number(data?.USD) || null : demoRate,
     date: data?.date,
     loading,
+    attempt,
     reload: () => retry((n) => n + 1),
   };
 }

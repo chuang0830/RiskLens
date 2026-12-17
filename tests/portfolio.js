@@ -171,3 +171,45 @@ test("v1 exchange rates preserve USD when USDT is unavailable", async (t) => {
   }
   assert.equal(fetchMock.mock.callCount(), 2);
 });
+
+test("quotes validate market identity, venue fallback and previous close", async (t) => {
+  const { onRequest } =
+    await import("../functions/api/v1/trade-plans/quote.js");
+  const get = (market, symbol) =>
+    onRequest({
+      request: new Request(
+        "http://localhost/api/v1/trade-plans/quote?" +
+          new URLSearchParams({ market, symbol }),
+      ),
+    });
+  const mock = t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("mis.twse")) return Response.json({ msgArray: [] });
+    const symbol = new URL(url).pathname.split("/").pop();
+    const meta = {
+      symbol,
+      regularMarketPrice: 110,
+      chartPreviousClose: 100,
+      regularMarketTime: Math.floor(Date.now() / 1000),
+      currency: symbol === "6488.TWO" ? "TWD" : "USD",
+      instrumentType: symbol === "BTC-USD" ? "CRYPTOCURRENCY" : "EQUITY",
+      exchangeTimezoneName: "America/New_York",
+    };
+    if (symbol === "OLD") meta.regularMarketTime = 1;
+    if (symbol === "ZERO") meta.chartPreviousClose = 0;
+    return Response.json({ chart: { result: [{ meta }] } });
+  });
+  assert.equal((await get("US", "../")).status, 400);
+  assert.equal(mock.mock.callCount(), 0);
+  for (const [market, symbol, name] of [
+    ["TW", "6488", "6488.TWO"],
+    ["US", "BRK.B", "BRK-B"],
+    ["CRYPTO", "BTC", "BTC-USD"],
+  ]) {
+    const { data } = await (await get(market, symbol)).json();
+    assert.equal(data.name, name);
+    assert.equal(data.price, 110);
+    assert.equal(data.previous, 100);
+  }
+  for (const symbol of ["BTC-USD", "OLD", "ZERO"])
+    assert.equal((await get("US", symbol)).status, 503);
+});

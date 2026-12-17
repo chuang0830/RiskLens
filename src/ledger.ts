@@ -90,17 +90,13 @@ export function replay(h: Asset, entries: Entry[], en = false): Asset {
   const q = position?.quantity ?? "0",
     basis = position?.costBasis ?? "0",
     cost = fmt(position?.averageCost ?? "0");
-  const value = new Decimal(clean(h.price)).mul(q),
-    gain = value.minus(basis);
   const next = {
     ...h,
     q,
     cost,
     basis,
     entries: ordered,
-    value: value.toNumber(),
-    gain: gain.toNumber(),
-    pct: +basis ? gain.div(basis).mul(100).toNumber() : 0,
+    ...valuation(h.price, q, basis),
   };
   if (!+q) return { ...next, risk: "", rules: blank() };
   if (h.risk) {
@@ -117,6 +113,29 @@ export function replay(h: Asset, entries: Entry[], en = false): Asset {
     };
   }
   return next;
+}
+function valuation(price: string, q: string, basis: string) {
+  const value = new Decimal(clean(price)).mul(q),
+    gain = value.minus(basis);
+  return {
+    value: value.toNumber(),
+    gain: gain.toNumber(),
+    pct: +basis ? gain.div(basis).mul(100).toNumber() : 0,
+  };
+}
+export function markToMarket(
+  h: Asset,
+  quote: { price: number; previous: number; name: string },
+) {
+  const price = new Decimal(quote.price).toFixed();
+  return {
+    ...h,
+    price,
+    name: quote.name,
+    synthetic: false,
+    day: (quote.price / quote.previous - 1) * 100,
+    ...valuation(price, h.q, h.basis),
+  };
 }
 // Holdings stay in their ledger currency. Conversion is display-only.
 export function convert(h: Asset, usd: boolean, rate: number | null) {
@@ -142,17 +161,21 @@ export function summary(items: Asset[], market: number) {
 export function validLevel(price: string) {
   return /^\d+([.]\d{1,16})?$/.test(price) && new Decimal(price).gt(0);
 }
-// Mirror v1's arm-time check against the preview quote, without sending a push.
-export function checkLevels(h: Asset): Asset {
+// Check at arm time only. A missing market price must not trigger an alert.
+export function checkLevels(h: Asset, price: string | null = h.price): Asset {
   const rules = { ...h.rules };
-  const quote = new Decimal(clean(h.price));
+  const quote = price ? new Decimal(clean(price)) : null;
   for (const side of sides) {
     const r = rules[side];
     if (!validLevel(r.price)) {
       rules[side] = { price: "", on: false };
       continue;
     }
-    if (r.on && (side === "停損" ? quote.lte(r.price) : quote.gte(r.price))) {
+    if (
+      quote &&
+      r.on &&
+      (side === "停損" ? quote.lte(r.price) : quote.gte(r.price))
+    ) {
       rules[side] = { ...r, on: false, triggered: true };
     }
   }
