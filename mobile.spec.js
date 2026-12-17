@@ -273,6 +273,25 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
 
 async function mockGoogle(p) {
   let active = false;
+  const data = { revision: 0, completed: false, prefs: null, holdings: [] };
+  await p.route("**/api/v1/portfolio", (route) => {
+    if (!active) return route.fulfill({ status: 401 });
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      if (body.revision !== data.revision)
+        return route.fulfill({ status: 409 });
+      if (body.kind === "settings") {
+        data.prefs = body.prefs;
+        data.completed = body.completed;
+      } else {
+        data.holdings = data.holdings.filter((h) => h.id !== body.asset.id);
+        if (body.kind === "save") data.holdings.push(body.asset);
+      }
+      data.revision++;
+    }
+    return route.fulfill({ json: data });
+  });
+
   await p.route("**/api/auth", (route) => {
     const method = route.request().method();
     if (method === "POST") active = route.request().postData() === "fixture";
@@ -352,7 +371,9 @@ test("first visit without demo data", async ({ page: p }) => {
   await expect(p.locator("strong")).toHaveText("US$30.00");
   await click("登出");
   await click("使用 Google 登入");
-  await expect(p.locator("strong")).toHaveText("US$0.00");
+  await expect(p.locator("strong")).toHaveText("US$30.00");
+  await p.reload();
+  await expect(p.locator("strong")).toHaveText("US$30.00");
   await click("登出");
   await click("體驗持倉首頁");
   await expect(p.locator("strong")).toHaveText("NT$363,086");
@@ -491,4 +512,212 @@ test("auth endpoint rejects forged sessions and cross-origin requests", async ({
   ).toBe(403);
   const out = await request.delete(url, { headers });
   expect(out.headers()["set-cookie"]).toContain("Max-Age=0");
+});
+
+test("English position form follows language settings", async ({ page: p }) => {
+  await p.setViewportSize({ width: 320, height: 720 });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const click = (name) =>
+    p.getByRole("button", { name, exact: true }).click({ timeout: 4000 });
+  await click("設定");
+  await p.getByLabel("語言").selectOption("en");
+  await click("Back");
+  await click("Add position");
+  const dialog = p.getByRole("dialog");
+  await expect(
+    dialog.getByRole("heading", { name: "Add position" }),
+  ).toBeVisible();
+  await click("Crypto");
+  await dialog.getByLabel("Symbol").fill("ETHX");
+  await dialog.getByLabel("Quantity (coins)").fill("2");
+  await dialog.getByLabel("Avg. cost").fill("50");
+  await expect(
+    dialog.getByRole("switch", { name: "Stop-loss alert" }),
+  ).toBeDisabled();
+  await dialog.getByRole("switch", { name: "Risk / reward" }).click();
+  await expect(dialog.getByLabel("Risk (%)")).toHaveValue("5");
+  await expect(dialog).not.toContainText(/[\u4e00-\u9fff]/);
+  expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(
+    true,
+  );
+  await dialog.getByLabel("Risk (%)").fill("101");
+  await click("Save");
+  await expect(dialog.getByRole("alert")).toContainText("Risk");
+  await dialog.getByLabel("Risk (%)").fill("5");
+  await click("Save");
+  const holding = p.locator(".holding").filter({ hasText: "ETHX" });
+  await holding
+    .getByText("Transactions", { exact: false })
+    .first()
+    .click({ timeout: 3000 });
+  await expect(holding).not.toContainText(/[\u4e00-\u9fff]/);
+  await click("Add transaction");
+  await expect(dialog).not.toContainText(/[\u4e00-\u9fff]/);
+  await click("Close");
+  await holding.locator(".actions").getByText("Edit").click();
+  await expect(dialog).not.toContainText(/[\u4e00-\u9fff]/);
+});
+
+test("asset picker debounces and ranks exact symbols and names first", async ({
+  browser,
+}) => {
+  const p = await browser.newPage({
+    hasTouch: true,
+    viewport: { width: 360, height: 760 },
+  });
+  p.setDefaultTimeout(4000);
+  const requests = [];
+  await p.route("**/asset-catalog?market=*", (route) => {
+    const market = new URL(route.request().url()).searchParams.get("market");
+    requests.push(market);
+    const rows = {
+      US: [
+        ["NVDAA", "NVDA Corp"],
+        ["NVD", "NVDA"],
+        ["NVDA", "NVIDIA"],
+        ["AAPL", "NVDA"],
+      ],
+      TW: [
+        ["006208", "富邦台50"],
+        ["0050", "元大台灣50"],
+      ],
+      CRYPTO: [
+        ["ETHX", "Ether"],
+        ["ETH", "Ethereum"],
+      ],
+    };
+    return route.fulfill({
+      json: {
+        data: {
+          assets: rows[market].map(([symbol, name]) => ({ symbol, name })),
+          partial: false,
+        },
+      },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.getByText("新增持倉", { exact: true }).click();
+  const d = p.getByRole("dialog"),
+    input = d.getByRole("combobox"),
+    options = d.getByRole("option");
+  await p.clock.install();
+  await p.clock.pauseAt(new Date(Date.now() + 1000));
+  await input.fill("n");
+  await p.clock.fastForward(200);
+  await input.fill("nvda");
+  await p.clock.fastForward(299);
+  expect(requests).toEqual([]);
+  await p.clock.resume();
+  await expect(options.locator("b")).toHaveText(["NVDA", "NVD", "NVDAA"]);
+  expect(requests).toEqual(["US"]);
+  await options.first().tap();
+  await expect(input).toHaveValue("NVDA");
+  await expect(options).toHaveCount(0);
+  await d.getByRole("button", { name: "台股" }).click();
+  await expect(input).toHaveValue("");
+  await input.fill("臺灣50");
+  await expect(options.first()).toContainText("0050");
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await expect(input).toHaveValue("0050");
+  await d.getByRole("button", { name: "加密貨幣" }).click();
+  await input.fill("eth/usdt");
+  await expect(options.first()).toContainText("ETH/USDT");
+  await input.press("Escape");
+  await expect(d).toBeVisible();
+  await expect(options).toHaveCount(0);
+  await p.close();
+});
+
+test("home market selects the catalog and identical symbols stay independent", async ({
+  page: p,
+}) => {
+  p.setDefaultTimeout(4000);
+  const calls = [];
+  await p.route("**/asset-catalog?market=*", (route) => {
+    const market = new URL(route.request().url()).searchParams.get("market");
+    calls.push(market);
+    return route.fulfill({
+      json: {
+        data: {
+          partial: false,
+          assets: [
+            {
+              symbol: "BTC",
+              name: market === "US" ? "Bitcoin ETF" : "Bitcoin",
+            },
+            { symbol: "ETH", name: "Ethereum" },
+          ],
+        },
+      },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.locator("main > nav").getByRole("button", { name: /加密/ }).click();
+  await p.getByText("新增持倉", { exact: true }).click();
+  const d = p.getByRole("dialog"),
+    field = d.getByRole("combobox");
+  await expect(d.getByRole("button", { name: "加密貨幣" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(field).toHaveAttribute("placeholder", /加密貨幣/);
+  await field.fill("ETH");
+  await expect(d.getByRole("option")).toContainText("ETH/USDT");
+  expect(calls).toEqual(["CRYPTO"]);
+  await field.fill("BTC");
+  await expect(d.getByRole("status")).toContainText("查無");
+  await d.getByRole("button", { name: "美股" }).click();
+  await expect(field).toHaveValue("");
+  await field.fill("BTC");
+  await d.getByRole("option", { name: /Bitcoin ETF/ }).click();
+  expect(calls).toEqual(["CRYPTO", "US"]);
+  await d.getByLabel("數量").fill("2");
+  await d.getByLabel("平均成本").fill("20");
+  await d.getByRole("button", { name: "儲存" }).click();
+  await p.locator("main > nav").getByRole("button", { name: /全部/ }).click();
+  const btc = p
+    .locator(".holding")
+    .filter({ has: p.getByText("BTC", { exact: true }) });
+  await expect(btc).toHaveCount(2);
+  await btc.first().locator(".actions").getByText("刪除").click();
+  await d.getByText("確認刪除").click();
+  await expect(btc).toHaveCount(1);
+  await expect(btc).toContainText("Bitcoin");
+});
+
+test("changing market discards only the new holding draft", async ({
+  page: p,
+}) => {
+  p.setDefaultTimeout(4000);
+  await p.goto("http://127.0.0.1:5186/?demo");
+  await p.getByText("新增持倉", { exact: true }).click();
+  const d = p.getByRole("dialog");
+  const market = (name) => d.getByRole("button", { name, exact: true }).click();
+  const toggle = (name) => d.getByRole("switch", { name, exact: true });
+  const fields = [
+    d.getByRole("combobox"),
+    ...["數量", "平均成本", "停損點", "停利點"].map((name) =>
+      d.getByLabel(name),
+    ),
+  ];
+  await market("美股");
+  const values = ["XYZ", "2", "100", "90", "110"];
+  for (const [i, f] of fields.entries()) await f.fill(values[i]);
+  for (const name of ["停損通知", "停利通知"]) await toggle(name).click();
+  await market("美股");
+  for (const [i, f] of fields.entries()) await expect(f).toHaveValue(values[i]);
+  await toggle("風險報酬管理").click();
+  await d.getByLabel("風險百分比").fill("8");
+  for (const name of ["加密貨幣", "美股"]) {
+    await market(name);
+    for (const f of fields) await expect(f).toHaveValue("");
+    await expect(toggle("風險報酬管理")).not.toBeChecked();
+    for (const side of ["停損通知", "停利通知"]) {
+      await expect(toggle(side)).toBeDisabled();
+      await expect(toggle(side)).not.toBeChecked();
+    }
+  }
+  await toggle("風險報酬管理").click();
+  await expect(d.getByLabel("風險百分比")).toHaveValue("5");
 });

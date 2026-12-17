@@ -1260,3 +1260,81 @@ body:has(.welcome) {
     padding: 95px 0 35px;
   }
 }
+.sync-error {
+  position: fixed;
+  z-index: 100;
+  inset: auto 12px max(16px, env(safe-area-inset-bottom));
+  padding: 14px;
+  border-radius: 14px;
+  color: #181308;
+  background: #ffca72;
+  font-weight: 600;
+}
+.asset-picker {
+  margin: 16px 0;
+}
+.asset-picker label {
+  margin: 0;
+}
+.ticker-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.ticker-input input {
+  padding-inline: 38px 44px;
+  margin: 0;
+}
+.ticker-input > svg,
+.ticker-input button {
+  position: absolute;
+  color: var(--dim);
+}
+.ticker-input > svg {
+  left: 12px;
+  pointer-events: none;
+}
+.ticker-input button {
+  right: 0;
+  width: 44px;
+  height: 100%;
+}
+.ticker-menu {
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  background: var(--tile);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ticker-menu ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: min(220px, 32dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ticker-menu li {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  min-height: 46px;
+  border-bottom: 1px solid var(--line);
+}
+.ticker-menu li[aria-selected="true"],
+.ticker-menu li:hover {
+  background: var(--bg);
+}
+.ticker-menu span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font-size: 13px;
+}
+.ticker-menu small {
+  display: block;
+  padding: 10px 12px;
+}

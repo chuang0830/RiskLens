@@ -57,11 +57,15 @@ export function initial(): Asset[] {
     );
   });
 }
-export function replay(h: Asset, entries: Entry[]): Asset {
+export function replay(h: Asset, entries: Entry[], en = false): Asset {
   let position: PositionSnapshot | null = null;
   const ordered = [...entries].sort((a, b) => a.date.localeCompare(b.date));
   if (ordered.some((e, i) => i && e.side === "初始"))
-    throw Error("初始持倉日期不可晚於其他交易。");
+    throw Error(
+      en
+        ? "The initial position cannot be dated after other trades."
+        : "初始持倉日期不可晚於其他交易。",
+    );
   for (const e of ordered) {
     const result: ReturnType<typeof applyPositionTrade> = applyPositionTrade(
       position,
@@ -70,10 +74,16 @@ export function replay(h: Asset, entries: Entry[]): Asset {
     if (!result.ok)
       throw Error(
         result.code === "INSUFFICIENT_QUANTITY"
-          ? "賣出數量超過當時持倉，請確認數量及日期。"
+          ? en
+            ? "You cannot sell more than you held on that date."
+            : "賣出數量超過當時持倉，請確認數量及日期。"
           : result.code === "POSITION_CLOSED"
-            ? "已清倉，請先調整交易紀錄。"
-            : "數量和價格須為有效正數。",
+            ? en
+              ? "This position is closed. Edit the earlier transactions first."
+              : "已清倉，請先調整交易紀錄。"
+            : en
+              ? "Quantity and price must be positive numbers."
+              : "數量和價格須為有效正數。",
       );
     position = result.position;
   }
@@ -96,7 +106,12 @@ export function replay(h: Asset, entries: Entry[]): Asset {
   if (!+q) return { ...next, risk: "", rules: blank() };
   if (h.risk) {
     const levels = calculateAlertLevels(cost, h.risk, h.ratio);
-    if (!levels) throw Error("新均價無法計算點位，請先關閉風險報酬管理。");
+    if (!levels)
+      throw Error(
+        en
+          ? "Unable to recalculate prices. Turn off automatic risk / reward first."
+          : "新均價無法計算點位，請先關閉風險報酬管理。",
+      );
     next.rules = {
       停損: { ...h.rules.停損, price: levels.stop },
       停利: { ...h.rules.停利, price: levels.target },

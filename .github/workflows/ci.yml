@@ -23,6 +23,8 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run build
+      - run: npm run test:db
+      - run: npx wrangler pages functions build --outfile=/tmp/risklens-worker.js
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - run: test -s dist/index.html

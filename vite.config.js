@@ -1,5 +1,8 @@
 import { defineConfig, loadEnv } from "vite";
 import { onRequest } from "./functions/api/auth.js";
+import { onRequest as portfolio } from "./functions/api/v1/portfolio.js";
+import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catalog.js";
+import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
   if (
@@ -19,7 +22,19 @@ export default defineConfig(({ mode }) => {
       {
         name: "local-google-auth",
         configureServer(server) {
-          server.middlewares.use("/api/auth", async (req, res, next) => {
+          const routes = new Map([
+            ["/api/auth", onRequest],
+            ["/api/v1/portfolio", portfolio],
+            ["/api/v1/trade-plans/asset-catalog", catalog],
+          ]);
+          let proxy;
+          server.httpServer?.once("close", async () => {
+            if (proxy) await (await proxy).dispose();
+          });
+          server.middlewares.use(async (req, res, next) => {
+            const path = req.url?.split("?")[0];
+            const handler = routes.get(path);
+            if (!handler) return next();
             try {
               const url = "http://" + req.headers.host;
               if (
@@ -30,15 +45,22 @@ export default defineConfig(({ mode }) => {
                 res.writeHead(403).end();
                 return;
               }
-              const request = new Request(url + "/api/auth", {
+              const request = new Request(url + req.url, {
                 method: req.method,
                 headers: req.headers,
-                ...(req.method === "POST" ? { body: req, duplex: "half" } : {}),
+                ...(["POST", "PUT"].includes(req.method)
+                  ? { body: req, duplex: "half" }
+                  : {}),
               });
-              const response = await onRequest({
+
+              const response = await handler({
                 request,
                 env: {
                   GOOGLE_CLIENT_ID,
+                  DB:
+                    handler === portfolio
+                      ? (await (proxy ??= getPlatformProxy())).env.DB
+                      : undefined,
                 },
               });
               res

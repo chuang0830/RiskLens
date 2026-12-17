@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getPlatformProxy } from "wrangler";
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { onRequest as auth } from "../functions/api/auth.js";
+import { onRequest } from "../functions/api/v1/portfolio.js";
+
+test("Google sessions, D1 owner isolation, version conflicts and v1 ledger replay", async (t) => {
+  const path = mkdtempSync(join(tmpdir(), "risklens-d1-"));
+  execFileSync(
+    "node_modules/.bin/wrangler",
+    [
+      "d1",
+      "migrations",
+      "apply",
+      "risklens-app",
+      "--local",
+      "--persist-to",
+      path,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const proxy = await getPlatformProxy({ persist: { path: join(path, "v3") } });
+  t.after(() => proxy.dispose());
+  const env = { GOOGLE_CLIENT_ID: "test", DB: proxy.env.DB };
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, ...args) =>
+    String(url).includes("googleapis.com/oauth2/v3/certs")
+      ? Response.json({ keys: [jwk] })
+      : realFetch(url, ...args),
+  );
+  const origin = "http://localhost:5186";
+  async function sign(id) {
+    const body = await new SignJWT({
+      email: id + "@example.com",
+      email_verified: true,
+    })
+      .setSubject(id)
+      .setIssuer("https://accounts.google.com")
+      .setIssuedAt()
+      .setExpirationTime("10m")
+      .setAudience("test")
+      .setProtectedHeader({ alg: "RS256" })
+      .sign(privateKey);
+    const login = await auth({
+      request: new Request(origin + "/api/auth", {
+        method: "POST",
+        body,
+        headers: { origin, "X-RiskLens": "1" },
+      }),
+      env,
+    });
+    assert.equal(login.status, 200);
+    return login.headers.get("set-cookie").split(";")[0];
+  }
+  const a = await sign("a"),
+    b = await sign("b");
+  async function call(cookie, id, body, status = 200) {
+    const request = new Request(origin + "/api/v1/portfolio", {
+      method: body ? "PUT" : "GET",
+      headers: { cookie, origin, "X-RiskLens": "1", "X-RiskLens-Account": id },
+      body: JSON.stringify(body),
+    });
+    const res = await onRequest({ request, env });
+    assert.equal(res.status, status);
+    return res.json();
+  }
+  await call("", "a", undefined, 401);
+  await call(a, "b", undefined, 409);
+  const read = () => call(a, "a");
+  assert.equal((await read()).revision, 0);
+  const prefs = {
+    en: false,
+    green: false,
+    hidden: false,
+    news: true,
+    followDevice: false,
+    base: "TWD",
+    theme: "dark",
+    visible: [1, 2],
+    zone: "Asia/Taipei",
+    crypto: "daily",
+    daily: "08:30",
+    risk: "5",
+    ratio: "3",
+  };
+  await call(a, "a", { kind: "settings", prefs, completed: true, revision: 0 });
+  const asset = {
+    m: 1,
+    id: "ABC",
+    price: "10",
+    risk: "5",
+    ratio: "3",
+    rules: { 停損: { on: true }, 停利: { on: false } },
+    entries: [
+      { side: "初始", date: "", price: "10", quantity: "2" },
+      { side: "買入", date: "2026-01-01", price: "16", quantity: "1" },
+      { side: "賣出", date: "2026-01-01", price: "17", quantity: "1" },
+    ],
+  };
+  const save = (revision, status) =>
+    call(a, "a", { kind: "save", asset, revision }, status);
+  await save(1);
+  const state = await call(await sign("a"), "a");
+  assert.deepEqual(state.prefs, prefs);
+  assert.ok(state.completed);
+  assert.deepEqual(state.holdings[0].entries, asset.entries);
+  assert.equal(+state.holdings[0].rules.停損.price, 11.4);
+  const position = async () =>
+    JSON.parse(
+      (await env.DB.prepare("SELECT snapshot_json FROM positions").first())
+        .snapshot_json,
+    );
+  assert.equal(+(await position()).averageCost, 12);
+  assert.equal(+(await position()).quantity, 2);
+  assert.deepEqual((await call(b, "b")).holdings, []);
+  assert.equal((await call(b, "b")).prefs, null);
+  asset.entries[1].price = "19";
+  await save(1, 409);
+  assert.equal(+(await position()).averageCost, 12);
+  await save(2);
+  assert.equal(+(await position()).averageCost, 13);
+  asset.entries[2].quantity = "10";
+  await save(3, 400);
+  assert.equal((await read()).revision, 3);
+  asset.entries.pop();
+  await save(3);
+  assert.equal(+(await position()).quantity, 3);
+  await call(b, "b", { kind: "save", asset, revision: 0 });
+  await call(a, "a", { kind: "remove", asset, revision: 4 });
+  assert.deepEqual((await read()).holdings, []);
+  assert.equal((await call(b, "b")).holdings.length, 1);
+});

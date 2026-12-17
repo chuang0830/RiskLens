@@ -1,4 +1,5 @@
-import { account, accountKey, logout } from "./auth";
+import { portfolio, savePrefs, logout } from "./storage";
+import { account, accountKey } from "./auth";
 import { PushGuide } from "./PushGuide";
 import { ZonePicker } from "./ZonePicker";
 import { Digest, local, zoneName, schedule } from "./Digest";
@@ -28,13 +29,15 @@ const defaults = {
   risk: "5",
   ratio: "3",
 };
-type Prefs = typeof defaults;
+export type Prefs = typeof defaults;
 const demoKey = "risklens.preview.preferences.v1";
 
 export function usePreferences() {
   const key = account ? accountKey("preferences") : demoKey;
   const [prefs, set] = useState<Prefs>(() => {
     try {
+      if (account && portfolio?.prefs)
+        return { ...defaults, ...portfolio.prefs };
       const saved = JSON.parse(localStorage.getItem(key) || "{}");
       if (account && !localStorage.getItem(key))
         saved.en =
@@ -49,6 +52,15 @@ export function usePreferences() {
     root.lang = prefs.en ? "en" : "zh-Hant";
     root.dataset.theme = prefs.theme;
     root.classList.toggle("green", prefs.green);
+    if (account && portfolio) {
+      savePrefs(
+        prefs,
+        portfolio.completed ||
+          (!portfolio.prefs &&
+            localStorage.getItem(accountKey("completed")) === "yes"),
+      );
+      return;
+    }
     try {
       localStorage.setItem(key, JSON.stringify(prefs));
     } catch {

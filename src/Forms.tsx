@@ -1,6 +1,8 @@
+import { AssetPicker } from "./AssetPicker";
 import { useState } from "react";
 import Decimal from "decimal.js";
 import { ChevronRight, Plus } from "lucide-react";
+import { language, labels } from "./Preferences";
 import { markets } from "./demo";
 import { calculateAlertLevels } from "../shared/asset-alerts";
 import {
@@ -73,21 +75,28 @@ function Field({
     </label>
   );
 }
-export function AssetForm({
-  prefs,
-  h,
-  market,
-  save,
-  exists,
-}: {
+type AssetFormProps = {
   h?: Asset;
-  prefs: { risk: string; ratio: string; visible: number[] };
+  prefs: { en: boolean; risk: string; ratio: string; visible: number[] };
   market: number;
   save: (h: Asset) => void;
-  exists: (s: string) => boolean;
-}) {
-  const [m, choose] = useState(h?.m || market || 1),
-    [id, symbol] = useState(h?.id || ""),
+  exists: (market: number, s: string) => boolean;
+};
+
+export function AssetForm(props: AssetFormProps) {
+  const [market, choose] = useState(props.h?.m || props.market || 1);
+  return <AssetDraft key={market} {...props} market={market} choose={choose} />;
+}
+
+function AssetDraft({
+  prefs,
+  h,
+  market: m,
+  save,
+  exists,
+  choose,
+}: AssetFormProps & { choose: (market: number) => void }) {
+  const [id, symbol] = useState(h?.id || ""),
     [q, quantity] = useState(clean(h?.q || "")),
     [cost, average] = useState(clean(h?.cost || "")),
     [auto, enable] = useState(!!h?.risk),
@@ -95,6 +104,11 @@ export function AssetForm({
     [ratio, reward] = useState(h?.risk && h.ratio ? h.ratio : prefs.ratio),
     [rules, set] = useState(h?.rules || blank()),
     [error, warn] = useState("");
+  const { en } = prefs,
+    tr = language(en);
+  const sideLabel = (side: string) =>
+    en ? (side === "停損" ? "Stop-loss" : "Take-profit") : side;
+  const notification = (side: string) => sideLabel(side) + tr("通知", " alert");
   const levels = auto ? calculateAlertLevels(cost, risk, ratio) : null;
   const prices = {
     停損: auto ? levels?.stop || "" : rules.停損.price,
@@ -102,17 +116,36 @@ export function AssetForm({
   };
   function submit() {
     try {
-      if (!h && exists(id)) throw Error("已有此代號，請從交易紀錄新增買入。");
+      if (!h && !/^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(id))
+        throw Error(
+          tr(
+            "請選擇搜尋結果或輸入有效代號。",
+            "Choose a result or enter a valid symbol.",
+          ),
+        );
+      if (!h && exists(m, id))
+        throw Error(
+          tr(
+            "已有此代號，請從交易紀錄新增買入。",
+            "You already hold this symbol. Add a buy in Transactions.",
+          ),
+        );
       if (auto && !levels)
         throw Error(
-          "請確認均價、風險百分比（大於 0 且小於 100）及風險報酬比。",
+          tr(
+            "請確認均價、風險百分比（大於 0 且小於 100）及風險報酬比。",
+            "Check your average cost and reward ratio. Risk must be greater than 0% and less than 100%.",
+          ),
         );
       const next = blank();
       for (const t of sides) {
         const price = prices[t],
           rule = rules[t];
 
-        if (price && !validLevel(price)) throw Error("點位必須大於 0。");
+        if (price && !validLevel(price))
+          throw Error(
+            tr("點位必須大於 0。", "Alert prices must be greater than zero."),
+          );
         next[t] = {
           price,
           on: rule.on && validLevel(price),
@@ -124,7 +157,12 @@ export function AssetForm({
         prices.停利 &&
         new Decimal(prices.停損).gte(prices.停利)
       )
-        throw Error("停損須低於停利。");
+        throw Error(
+          tr(
+            "停損須低於停利。",
+            "The stop-loss price must be below the take-profit price.",
+          ),
+        );
       const asset =
         h ||
         replay(
@@ -147,6 +185,7 @@ export function AssetForm({
             ratio,
           },
           [{ side: "初始", quantity: q, price: cost, date: "" }],
+          en,
         );
       save({
         ...asset,
@@ -167,7 +206,7 @@ export function AssetForm({
     >
       {h ? (
         <div className="badge">
-          {markets[m]} ・ {id}
+          {en ? labels[m] : markets[m]} ・ {id}
         </div>
       ) : (
         <>
@@ -181,52 +220,64 @@ export function AssetForm({
                     aria-pressed={m === i + 1}
                     onClick={() => choose(i + 1)}
                   >
-                    {name}
+                    {en ? labels[i + 1] : name}
                   </button>
                 ),
             )}
           </nav>
-          <label>
-            代號（例如 {["", "MSFT、AAPL、NVDA", "BTC、ETH", "2330、2886"][m]}）
-            <input
-              required
-              pattern="[A-Z0-9][A-Z0-9.\-]*"
-              maxLength={15}
-              value={id}
-              onChange={(e) => symbol(e.target.value.trim().toUpperCase())}
-            />
-          </label>
+          <AssetPicker
+            market={m}
+            en={en}
+            exists={(id) => exists(m, id)}
+            select={symbol}
+          />
         </>
       )}
       <div className="pair">
         <Field
           required
-          label={"數量（" + (m === 2 ? "顆" : "股") + "）"}
+          label={
+            en
+              ? m === 2
+                ? "Quantity (coins)"
+                : "Quantity (shares)"
+              : "數量（" + (m === 2 ? "顆" : "股") + "）"
+          }
           value={q}
           set={h ? undefined : quantity}
         />
         <Field
           required
-          label={"平均成本（" + currency(m) + "）"}
+          label={
+            en
+              ? "Avg. cost (" + currency(m) + ")"
+              : "平均成本（" + currency(m) + "）"
+          }
           value={cost}
           set={h ? undefined : average}
         />
       </div>
       {h && (
         <small>
-          數量與平均成本由交易紀錄計算，請在持倉下方展開「交易紀錄」調整。
+          {tr(
+            "數量與平均成本由交易紀錄計算，請在持倉下方展開「交易紀錄」調整。",
+            "Edit transactions to change your quantity or average cost.",
+          )}
         </small>
       )}
       <fieldset>
         <header>
           <div>
-            <h2>風險報酬管理</h2>
+            <h2>{tr("風險報酬管理", "Risk / reward")}</h2>
             <small>
-              依平均成本與風險百分比自動計算停損／停利，關閉時可手動填寫點位。
+              {tr(
+                "依平均成本與風險百分比自動計算停損／停利，關閉時可手動填寫點位。",
+                "Calculate both prices from your average cost and risk percentage. Turn off to enter prices manually.",
+              )}
             </small>
           </div>
           <Toggle
-            name="風險報酬管理"
+            name={tr("風險報酬管理", "Risk / reward")}
             on={auto}
             change={() => {
               if (!auto) {
@@ -242,19 +293,24 @@ export function AssetForm({
             <div className="pair">
               <Field
                 required
-                label="風險百分比（%）"
+                label={tr("風險百分比（%）", "Risk (%)")}
                 value={risk}
                 set={percent}
-                placeholder="例如 5"
+                placeholder={tr("例如 5", "e.g. 5")}
               />
               <Field
                 required
-                label="風險報酬比 1："
+                label={tr("風險報酬比 1：", "Reward (1 : x)")}
                 value={ratio}
                 set={reward}
               />
             </div>
-            <small>調整交易後，點位會隨新均價重新計算。</small>
+            <small>
+              {tr(
+                "調整交易後，點位會隨新均價重新計算。",
+                "Prices update when your average cost changes.",
+              )}
+            </small>
           </>
         )}
       </fieldset>
@@ -262,9 +318,19 @@ export function AssetForm({
         {sides.map((t, i) => (
           <Field
             key={t}
-            label={t + "點（" + currency(m) + "）"}
+            label={
+              en
+                ? sideLabel(t) + " (" + currency(m) + ")"
+                : t + "點（" + currency(m) + "）"
+            }
             value={prices[t]}
-            placeholder={auto ? "自動計算" : i ? "漲到通知我" : "跌到通知我"}
+            placeholder={
+              auto
+                ? tr("自動計算", "Automatic")
+                : i
+                  ? tr("漲到通知我", "Above")
+                  : tr("跌到通知我", "Below")
+            }
             set={
               auto
                 ? undefined
@@ -278,26 +344,30 @@ export function AssetForm({
         ))}
       </div>
       <fieldset>
-        <h2>觸及點位時通知我</h2>
+        <h2>{tr("觸及點位時通知我", "Price alerts")}</h2>
         <small>
-          填入有效的停損或停利點位後，才能開啟該項通知。此為本機預覽，不會發送推播。
+          {tr(
+            "填入有效的停損或停利點位後，才能開啟該項通知。此為本機預覽，不會發送推播。",
+            "Enter a valid price to enable each alert. Push notifications are not active yet.",
+          )}
         </small>
         {sides.map((t) => (
           <header key={t}>
             <b>
-              {t}通知：
+              {notification(t)}
+              {en ? ": " : "："}
               <span>
                 {!validLevel(prices[t])
-                  ? "未設定"
+                  ? tr("未設定", "Not set")
                   : rules[t].on
-                    ? "開啟"
+                    ? tr("開啟", "On")
                     : rules[t].triggered
-                      ? "已觸發"
-                      : "關閉"}
+                      ? tr("已觸發", "Triggered")
+                      : tr("關閉", "Off")}
               </span>
             </b>
             <Toggle
-              name={t + "通知"}
+              name={notification(t)}
               disabled={!validLevel(prices[t])}
               on={validLevel(prices[t]) && rules[t].on}
               change={() =>
@@ -308,15 +378,19 @@ export function AssetForm({
         ))}
       </fieldset>
       {error && <p role="alert">{error}</p>}
-      <button className="primary">儲存</button>
+      <button className="primary">{tr("儲存", "Save")}</button>
     </form>
   );
 }
+const entryName = (side: Entry["side"], en: boolean) =>
+  en ? { 初始: "Initial", 買入: "Buy", 賣出: "Sell" }[side] : side;
 export function History({
+  en,
   h,
   edit,
   show,
 }: {
+  en: boolean;
   h: Asset;
   edit: (a: Action) => void;
   show: (s: string) => string;
@@ -325,14 +399,20 @@ export function History({
   return (
     <details>
       <summary>
-        <b>交易紀錄（{h.entries.length} 筆）</b>
+        <b>
+          {en
+            ? "Transactions (" + h.entries.length + ")"
+            : "交易紀錄（" + h.entries.length + " 筆）"}
+        </b>
         <small>
           {last
-            ? "最近：" +
-              last.side +
+            ? (en ? "Latest: " : "最近：") +
+              entryName(last.side, en) +
               " " +
               show(last.quantity + " @ " + last.price)
-            : "尚無交易"}
+            : en
+              ? "No transactions"
+              : "尚無交易"}
         </small>
         <ChevronRight size={16} />
       </summary>
@@ -340,13 +420,22 @@ export function History({
         <table>
           <thead>
             <tr>
-              {[
-                "日期",
-                "類型",
-                "數量",
-                "價格",
-                "金額 (" + currency(h.m) + ")",
-              ].map((t) => (
+              {(en
+                ? [
+                    "Date",
+                    "Type",
+                    "Qty",
+                    "Price",
+                    "Total (" + currency(h.m) + ")",
+                  ]
+                : [
+                    "日期",
+                    "類型",
+                    "數量",
+                    "價格",
+                    "金額 (" + currency(h.m) + ")",
+                  ]
+              ).map((t) => (
                 <th key={t}>{t}</th>
               ))}
             </tr>
@@ -354,8 +443,10 @@ export function History({
           {h.entries.map((e, index) => (
             <tbody key={index}>
               <tr>
-                <td>{e.date || "日期未提供"}</td>
-                <td className={e.side === "賣出" ? "down" : "up"}>{e.side}</td>
+                <td>{e.date || (en ? "No date" : "日期未提供")}</td>
+                <td className={e.side === "賣出" ? "down" : "up"}>
+                  {entryName(e.side, en)}
+                </td>
                 <td>{show(e.quantity)}</td>
                 <td>{show(e.price)}</td>
                 <td>
@@ -366,26 +457,41 @@ export function History({
                 <td colSpan={5}>
                   <header>
                     <small>
-                      {e.side === "初始" ? "初始持倉（可補填日期）" : ""}
+                      {e.side === "初始"
+                        ? en
+                          ? "Initial position"
+                          : "初始持倉（可補填日期）"
+                        : ""}
                     </small>
                     <button
                       onClick={() =>
                         edit({
                           title:
-                            e.side === "初始" ? "編輯初始持倉" : "編輯交易",
+                            e.side === "初始"
+                              ? en
+                                ? "Edit initial position"
+                                : "編輯初始持倉"
+                              : en
+                                ? "Edit transaction"
+                                : "編輯交易",
                           h,
                           index,
                         })
                       }
                     >
-                      編輯
+                      {en ? "Edit" : "編輯"}
                     </button>
                     <button
                       onClick={() =>
-                        edit({ title: "刪除交易", h, index, remove: true })
+                        edit({
+                          title: en ? "Delete transaction" : "刪除交易",
+                          h,
+                          index,
+                          remove: true,
+                        })
                       }
                     >
-                      刪除
+                      {en ? "Delete" : "刪除"}
                     </button>
                   </header>
                 </td>
@@ -394,7 +500,10 @@ export function History({
           ))}
         </table>
         <footer>
-          {["合計數量", "總成本", "平均成本"].map((label, i) => (
+          {(en
+            ? ["Quantity", "Total cost", "Avg. cost"]
+            : ["合計數量", "總成本", "平均成本"]
+          ).map((label, i) => (
             <small key={label}>
               {label}
               <b>{show([h.q, fmt(h.basis), h.cost][i])}</b>
@@ -404,23 +513,29 @@ export function History({
         <button
           className="pill"
           onClick={() =>
-            edit({ title: "新增交易", h, index: h.entries.length })
+            edit({
+              title: en ? "Add transaction" : "新增交易",
+              h,
+              index: h.entries.length,
+            })
           }
         >
           <Plus size={16} />
-          新增交易
+          {en ? "Add transaction" : "新增交易"}
         </button>
       </div>
     </details>
   );
 }
 export function Trade({
+  en,
   h,
   index,
   remove,
   save,
   close,
 }: {
+  en: boolean;
   h: Asset;
   index?: number;
   remove?: boolean;
@@ -446,24 +561,30 @@ export function Trade({
           const entries = h.entries.slice();
           if (remove) entries.splice(index, 1);
           else entries[index] = entry;
-          save(replay(h, entries));
+          save(replay(h, entries, en));
         } catch (e) {
           warn((e as Error).message);
         }
       }}
     >
       <div className="badge">
-        {markets[h.m]} ・ {h.id}
+        {en ? labels[h.m] : markets[h.m]} ・ {h.id}
       </div>
       {remove ? (
         <>
           <p>
-            {original
-              ? "確定刪除這筆" + original.side + "紀錄？將重新計算持倉及成本。"
-              : "確定刪除 " + h.id + " 的持倉、交易紀錄與通知設定？"}
+            {en
+              ? original
+                ? "Delete this transaction and recalculate your position and cost?"
+                : "Delete " + h.id + ", its transactions and alerts?"
+              : original
+                ? "確定刪除這筆" +
+                  original.side +
+                  "紀錄？將重新計算持倉及成本。"
+                : "確定刪除 " + h.id + " 的持倉、交易紀錄與通知設定？"}
           </p>
           <button type="button" className="pill" onClick={close}>
-            取消
+            {en ? "Cancel" : "取消"}
           </button>
         </>
       ) : (
@@ -473,17 +594,17 @@ export function Trade({
               {(["買入", "賣出"] as const).map((side) => (
                 <button
                   type="button"
-                  key={side}
+                  key={entryName(side, en)}
                   aria-pressed={entry.side === side}
                   onClick={() => set({ ...entry, side })}
                 >
-                  {side}
+                  {entryName(side, en)}
                 </button>
               ))}
             </nav>
           )}
           <label>
-            交易日期
+            {en ? "Trade date" : "交易日期"}
             <input
               type="date"
               required={entry.side !== "初始"}
@@ -494,25 +615,36 @@ export function Trade({
           <div className="pair">
             <Field
               required
-              label="交易數量"
+              label={en ? "Quantity" : "交易數量"}
               value={entry.quantity}
               set={(quantity) => set({ ...entry, quantity })}
             />
             <Field
               required
-              label={"價格（" + currency(h.m) + "）"}
+              label={
+                en
+                  ? "Price (" + currency(h.m) + ")"
+                  : "價格（" + currency(h.m) + "）"
+              }
               value={entry.price}
               set={(price) => set({ ...entry, price })}
             />
           </div>
           <small>
-            現有數量 {h.q} ・ 平均成本 {h.cost}
+            {en ? "Quantity" : "現有數量"} {h.q} ・{" "}
+            {en ? "Avg. cost" : "平均成本"} {h.cost}
           </small>
         </>
       )}
       {error && <p role="alert">{error}</p>}
       <button className={"primary " + (remove ? "danger" : "")}>
-        {remove ? "確認刪除" : "儲存交易"}
+        {en
+          ? remove
+            ? "Confirm deletion"
+            : "Save transaction"
+          : remove
+            ? "確認刪除"
+            : "儲存交易"}
       </button>
     </form>
   );

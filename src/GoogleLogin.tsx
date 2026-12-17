@@ -100,9 +100,9 @@ export function GoogleLogin({ en }: { en: boolean }) {
             "登入中…"
           )
         ) : en ? (
-          "Positions reset on reload during preview."
+          "Settings and trades sync with your account."
         ) : (
-          "預覽期間，持倉會在重新整理後重設。"
+          "設定與交易紀錄會同步到你的帳號。"
         )}
       </small>
     </>

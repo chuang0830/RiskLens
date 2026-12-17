@@ -1,4 +1,5 @@
-import { auth, accountKey, logout } from "./auth";
+import { load, restored, saveHolding, logout } from "./storage";
+import { auth } from "./auth";
 import { LanguageCompare } from "./LanguageCompare";
 import { Install, mobileBrowser } from "./Install";
 import { Setup } from "./Setup";
@@ -106,10 +107,12 @@ function Chart({
   );
 }
 function Sheet({
+  en,
   title,
   close,
   children,
 }: {
+  en: boolean;
   title: string;
   close: () => void;
   children: ReactNode;
@@ -129,7 +132,7 @@ function Sheet({
       <article>
         <header>
           <h2>{title}</h2>
-          <button aria-label="關閉" onClick={close}>
+          <button aria-label={en ? "Close" : "關閉"} onClick={close}>
             <X />
           </button>
         </header>
@@ -138,6 +141,7 @@ function Sheet({
     </dialog>
   );
 }
+const assetKey = (h: Asset) => h.m + ":" + h.id;
 function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
     [panel, open] = useState(""),
@@ -151,12 +155,26 @@ function App({ fresh = false }: { fresh?: boolean }) {
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [panel]);
-  const [holdings, update] = useState<Asset[]>(() => (fresh ? [] : initial())),
+  const [holdings, setHoldings] = useState<Asset[]>(() =>
+      fresh ? restored() : initial(),
+    ),
     [action, edit] = useState<Action>(),
     [changed, change] = useState(fresh);
   const dismiss = () => edit(undefined);
+  function update(next: Asset[]) {
+    if (fresh) {
+      const changed = next.find((item) => !holdings.includes(item));
+      const removed = holdings.find((item) => !next.includes(item));
+      if (changed) saveHolding(changed);
+      else if (removed) saveHolding(removed, true);
+    }
+    setHoldings(next);
+  }
   function save(asset: Asset | null) {
-    const next = holdings.filter((h) => h.id !== action?.h?.id);
+    const previous = action?.h;
+    const next = holdings.filter(
+      (h) => !previous || assetKey(h) !== assetKey(previous),
+    );
     if (asset) next.push(checkLevels(asset));
     if (!action?.h && asset && m) select(asset.m);
     if (!asset || asset.entries !== action?.h?.entries) change(true);
@@ -164,8 +182,8 @@ function App({ fresh = false }: { fresh?: boolean }) {
       next.sort(
         (a, b) =>
           a.m - b.m ||
-          holdings.findIndex((h) => h.id === a.id) -
-            holdings.findIndex((h) => h.id === b.id),
+          holdings.findIndex((h) => assetKey(h) === assetKey(a)) -
+            holdings.findIndex((h) => assetKey(h) === assetKey(b)),
       ),
     );
     dismiss();
@@ -276,7 +294,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
                 : "總資產"}
             {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
-          {!!list.length && (
+          {!!list.length && !fresh && (
             <button
               className="pill"
               onClick={() =>
@@ -305,12 +323,14 @@ function App({ fresh = false }: { fresh?: boolean }) {
               )}
             </header>
             <small>
-              {en
-                ? "Updated " +
-                  (updated.startsWith("2026")
-                    ? "Dec 16, 2026 17:34"
-                    : updated.slice(5))
-                : "報價更新於 " + updated}
+              {fresh
+                ? t("模擬報價及匯率", "Simulated prices and FX")
+                : en
+                  ? "Updated " +
+                    (updated.startsWith("2026")
+                      ? "Dec 16, 2026 17:34"
+                      : updated.slice(5))
+                  : "報價更新於 " + updated}
               {"　"}USD/TWD {demoRate.toFixed(3)}
             </small>
           </>
@@ -330,7 +350,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
           </p>
           <button
             className="primary"
-            onClick={() => edit({ title: "新增持倉" })}
+            onClick={() => edit({ title: t("新增持倉", "Add position") })}
           >
             <Plus size={18} />
             {t("新增第一筆持倉", "Add your first position")}
@@ -343,7 +363,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
               <h2>{en ? "Portfolio value" : "資產變化"}</h2>
               <small>
                 {t(
-                  "模擬持倉已變更，暫無對應歷史報價。",
+                  fresh
+                    ? "暫無歷史報價。"
+                    : "模擬持倉已變更，暫無對應歷史報價。",
                   "No history for the edited portfolio.",
                 )}
               </small>
@@ -399,7 +421,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
               </h2>
               <button
                 className="primary"
-                onClick={() => edit({ title: "新增持倉" })}
+                onClick={() => edit({ title: t("新增持倉", "Add position") })}
               >
                 <Plus size={17} />
                 {t("新增持倉", "Add position")}
@@ -407,7 +429,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
             </header>
 
             {list.map((h, i) => (
-              <div key={h.id}>
+              <div key={assetKey(h)}>
                 {h.m !== list[i - 1]?.m && (
                   <h3>
                     <i style={{ background: colors[h.m] }} />
@@ -417,7 +439,11 @@ function App({ fresh = false }: { fresh?: boolean }) {
                 <div className="holding">
                   <header>
                     <b>{h.id}</b>
-                    <small>{h.name}</small>
+                    <small>
+                      {en && h.synthetic
+                        ? "Price based on initial cost"
+                        : h.name}
+                    </small>
                     <b>{money(h.value)}</b>
                   </header>
                   <div className="wrap">
@@ -442,7 +468,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
                     return (
                       <div className="alert" key={t}>
                         <button
-                          onClick={() => edit({ title: "編輯 " + h.id, h })}
+                          onClick={() =>
+                            edit({ title: (en ? "Edit " : "編輯 ") + h.id, h })
+                          }
                         >
                           <b>
                             {en ? (t === "停損" ? "Stop" : "Target") : t}{" "}
@@ -479,7 +507,14 @@ function App({ fresh = false }: { fresh?: boolean }) {
                         <button
                           className="switch"
                           role="switch"
-                          aria-label={key}
+                          aria-label={
+                            en
+                              ? h.id +
+                                (t === "停損"
+                                  ? " stop-loss alert"
+                                  : " take-profit alert")
+                              : key
+                          }
                           disabled={!a}
                           aria-checked={!!a?.on}
                           onClick={() =>
@@ -503,18 +538,26 @@ function App({ fresh = false }: { fresh?: boolean }) {
                     );
                   })}
                   <div className="actions">
-                    <button onClick={() => edit({ title: "編輯 " + h.id, h })}>
+                    <button
+                      onClick={() =>
+                        edit({ title: (en ? "Edit " : "編輯 ") + h.id, h })
+                      }
+                    >
                       {t("編輯", "Edit")}
                     </button>
                     <button
                       onClick={() =>
-                        edit({ title: "刪除持倉", h, remove: true })
+                        edit({
+                          title: t("刪除持倉", "Delete position"),
+                          h,
+                          remove: true,
+                        })
                       }
                     >
                       {t("刪除", "Delete")}
                     </button>
                   </div>
-                  <History h={h} edit={edit} show={show} />
+                  <History en={en} h={h} edit={edit} show={show} />
                 </div>
               </div>
             ))}
@@ -522,10 +565,15 @@ function App({ fresh = false }: { fresh?: boolean }) {
         </>
       )}
       <p>
-        {t(
-          "畫面預覽 · 模擬持倉重新整理後重設",
-          "Preview · Positions reset on reload",
-        )}
+        {fresh
+          ? t(
+              "報價與匯率為模擬資料，尚未啟用推播。",
+              "Quotes and exchange rates are simulated. Push is not active yet.",
+            )
+          : t(
+              "畫面預覽 · 模擬持倉重新整理後重設",
+              "Preview · Positions reset on reload",
+            )}
       </p>
       {fresh ? (
         <button className="pill return-login" onClick={logout}>
@@ -538,11 +586,17 @@ function App({ fresh = false }: { fresh?: boolean }) {
         </a>
       )}
       {action && (
-        <Sheet title={action.title} close={dismiss}>
+        <Sheet en={en} title={action.title} close={dismiss}>
           {hidden && action.h ? (
-            <p>請先在首頁顯示金額再操作。</p>
+            <p>
+              {t(
+                "請先在首頁顯示金額再操作。",
+                "Show amounts on the home screen first.",
+              )}
+            </p>
           ) : action.h && (action.remove || action.index !== undefined) ? (
             <Trade
+              en={en}
               h={action.h}
               index={action.index}
               remove={action.remove}
@@ -554,7 +608,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
               h={action.h}
               market={m || visible[0]}
               prefs={prefs}
-              exists={(id) => holdings.some((h) => h.id === id)}
+              exists={(market, id) =>
+                holdings.some((h) => h.m === market && h.id === id)
+              }
               save={save}
             />
           )}
@@ -577,11 +633,7 @@ async function entry() {
       () => location.replace("?welcome"),
       Math.max(0, user.expires * 1000 - Date.now()),
     );
-    return localStorage.getItem(accountKey("completed")) === "yes" ? (
-      <App fresh />
-    ) : (
-      <Setup />
-    );
+    return (await load()) ? <App fresh /> : <Setup />;
   }
   if (
     !params.has("welcome") &&
@@ -592,4 +644,16 @@ async function entry() {
   return <Welcome />;
 }
 const root = createRoot(document.getElementById("root")!);
-entry().then((view) => root.render(view));
+entry()
+  .then((view) => root.render(view))
+  .catch(() =>
+    root.render(
+      <main className="settings">
+        <p>無法讀取雲端資料，請重試。 Unable to load your portfolio.</p>
+        <button className="primary" onClick={() => location.reload()}>
+          重新載入 · Retry
+        </button>
+        <button onClick={logout}>登出 · Sign out</button>
+      </main>,
+    ),
+  );

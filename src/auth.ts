@@ -17,11 +17,3 @@ export async function auth(method = "GET", body?: string) {
   account = user;
   return user;
 }
-export async function logout() {
-  try {
-    await auth("DELETE");
-    location.replace("?welcome");
-  } catch {
-    alert("登出失敗，請重試。 Sign-out failed. Please retry.");
-  }
-}

@@ -1,4 +1,4 @@
-import { logout } from "./auth";
+import { logout } from "./storage";
 import { PushGuide } from "./PushGuide";
 import { useState, useEffect } from "react";
 import { ArrowLeft, ArrowRight, Bell } from "lucide-react";

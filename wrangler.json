@@ -1,5 +1,12 @@
 {
   "name": "risklens-app",
   "compatibility_date": "2026-12-01",
-  "pages_build_output_dir": "./dist"
+  "pages_build_output_dir": "./dist",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "risklens-app",
+      "database_id": "c2e4e1a9-29cd-4f5b-a741-8f81e860fd6a"
+    }
+  ]
 }
