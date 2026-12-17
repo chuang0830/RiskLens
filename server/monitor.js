@@ -5,7 +5,7 @@ import {
   shouldCheckMarket,
 } from "./market-window.ts";
 
-import { deliver } from "./push.js";
+import { deliver, testPush } from "./push.js";
 
 async function fire(env, row, side, tick) {
   const db = env.DB,
@@ -98,6 +98,7 @@ export async function monitor(env, time, read = createWindowReader(env)) {
   if (failures) console.warn("Unavailable alert windows", failures);
 }
 export default {
+  fetch: testPush,
   async scheduled(event, env) {
     await monitor(env, event.scheduledTime);
   },

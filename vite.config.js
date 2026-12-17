@@ -1,3 +1,4 @@
+import { testPush } from "./server/push.js";
 import { onRequest as push } from "./functions/api/v1/push.js";
 import { onRequest as history } from "./functions/api/v1/trade-plans/assets/[assetId]/daily-close.js";
 import { onRequest as quote } from "./functions/api/v1/trade-plans/quote.js";
@@ -8,11 +9,9 @@ import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catal
 import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
-  const { GOOGLE_CLIENT_ID, VAPID_PUBLIC_KEY } = loadEnv(
-    mode,
-    process.cwd(),
-    "GOOGLE_CLIENT_ID",
-  );
+  const vapid = loadEnv(mode, process.cwd(), "VAPID_");
+  const { VAPID_PUBLIC_KEY } = vapid;
+  const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
   if (
     !/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(
       GOOGLE_CLIENT_ID || "",
@@ -73,6 +72,18 @@ export default defineConfig(({ mode }) => {
                 env: {
                   GOOGLE_CLIENT_ID,
                   VAPID_PUBLIC_KEY,
+                  MONITOR:
+                    handler === push &&
+                    vapid.VAPID_PRIVATE_KEY &&
+                    vapid.VAPID_SUBJECT
+                      ? {
+                          fetch: async (request) =>
+                            testPush(request, {
+                              ...vapid,
+                              DB: (await (proxy ??= getPlatformProxy())).env.DB,
+                            }),
+                        }
+                      : undefined,
                   DB:
                     handler === portfolio ||
                     handler === history ||

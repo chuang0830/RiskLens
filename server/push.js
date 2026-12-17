@@ -24,25 +24,30 @@ export function validEndpoint(endpoint) {
   }
 }
 export async function deliver(env, user, id, side, en) {
-  const db = env.DB;
-  const { results } = await db
-    .prepare(
-      "SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=?",
-    )
+  const { results } = await env.DB.prepare(
+    "SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=?",
+  )
     .bind(user)
     .all();
+  return send(env, user, id, side, en, results);
+}
+async function send(env, user, id, side, en, results) {
   let status = "rejected";
   for (const { endpoint, p256dh, auth } of results) {
     if (!validEndpoint(endpoint)) continue;
     try {
       const body =
-        side === "stop"
+        side === "test"
           ? en
-            ? "Stop-loss alert triggered"
-            : "停損通知已觸發"
-          : en
-            ? "Take-profit alert triggered"
-            : "停利通知已觸發";
+            ? "Test notification from RiskLens"
+            : "這是 RiskLens 的測試通知。"
+          : side === "stop"
+            ? en
+              ? "Stop-loss alert triggered"
+              : "停損通知已觸發"
+            : en
+              ? "Take-profit alert triggered"
+              : "停利通知已觸發";
       const payload = await buildPushPayload(
         { data: JSON.stringify({ body, id }), options: { ttl: 900 } },
         { endpoint, keys: { p256dh, auth }, expirationTime: null },
@@ -58,16 +63,49 @@ export async function deliver(env, user, id, side, en) {
         signal: AbortSignal.timeout(8000),
       });
       if (reply.ok) status = "sent";
-      else if ([404, 410].includes(reply.status))
-        await db
-          .prepare(
-            "DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=? AND auth=?",
-          )
+      else if ([404, 410].includes(reply.status)) {
+        if (side === "test") status = "expired";
+        await env.DB.prepare(
+          "DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=? AND auth=?",
+        )
           .bind(user, endpoint, auth)
           .run();
+      }
     } catch {
       if (status !== "sent") status = "unconfirmed";
     }
   }
   return status;
+}
+
+// Internal service binding only. Never accept arbitrary notification text.
+export async function testPush(request, env) {
+  if (
+    request.method !== "POST" ||
+    request.url !== "https://monitor.internal/test"
+  )
+    return new Response(null, { status: 404 });
+  const { user, endpoint, auth, en } = await request.json();
+  const sub = await env.DB.prepare(
+    "SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=? AND endpoint=? AND auth=?",
+  )
+    .bind(user, endpoint, auth)
+    .first();
+  if (!sub) return Response.json({ status: "expired" });
+  const now = Date.now();
+  const claim = await env.DB.prepare(
+    `INSERT INTO push_tests(user_id,requested_at) VALUES(?,?)
+ ON CONFLICT(user_id) DO UPDATE SET requested_at=excluded.requested_at WHERE requested_at<=excluded.requested_at-30000`,
+  )
+    .bind(user, now)
+    .run();
+  if (!claim.meta.changes) return Response.json({ status: "limited" });
+  const status = await send(env, user, crypto.randomUUID(), "test", en, [sub]);
+  if (status === "sent")
+    await env.DB.prepare(
+      "UPDATE push_tests SET accepted_at=? WHERE user_id=? AND requested_at=?",
+    )
+      .bind(now, user, now)
+      .run();
+  return Response.json({ status });
 }

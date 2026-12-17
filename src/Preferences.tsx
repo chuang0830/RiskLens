@@ -145,7 +145,55 @@ export function Preferences({
   const t = language(p.en);
   const [risk, setRisk] = useState(p.risk),
     [ratio, setRatio] = useState(p.ratio),
-    [sent, send] = useState(false);
+    [sent, send] = useState("");
+  async function testDevice() {
+    if (!account) {
+      test();
+      send("preview");
+      return;
+    }
+    send("busy");
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      const sub = await reg?.pushManager?.getSubscription();
+      if (
+        !sub ||
+        Notification.permission !== "granted" ||
+        localStorage.getItem("risklens.pushOwner") !== account.id
+      ) {
+        send("expired");
+        return;
+      }
+      const result = await pushApi("POST", sub, p.en);
+      send(result.status || "unknown");
+      if (result.status === "sent") test();
+    } catch {
+      send("unknown");
+    }
+  }
+  const messages: Record<string, string> = {
+    busy: t("正在發送…", "Sending…"),
+    sent: t(
+      "推播服務已接受，請查看這台裝置的通知。",
+      "Push service accepted the request. Check this device’s notifications.",
+    ),
+    expired: t(
+      "請先在上方開啟這台裝置的手機推播。若已開啟，請關閉後重新開啟。",
+      "Enable push above. If already enabled, turn it off and back on.",
+    ),
+    limited: t(
+      "每 30 秒可測試一次，請稍後再試。",
+      "Please wait 30 seconds between tests.",
+    ),
+    rejected: t(
+      "推播服務拒絕了請求，請重新開啟推播後再試。",
+      "Push request rejected. Re-enable notifications and retry.",
+    ),
+    preview: t(
+      "已加入通知中心，未發送手機推播。",
+      "Added to inbox. No device push sent.",
+    ),
+  };
   const valid =
     +risk > 0 &&
     +risk < 100 &&
@@ -275,24 +323,30 @@ export function Preferences({
         <Row title={t("測試通知", "Test notification")}>
           <button
             className="pill"
-            onClick={() => {
-              test();
-              send(true);
-            }}
+            disabled={sent === "busy"}
+            onClick={testDevice}
           >
-            {t("送到通知中心", "Send to inbox")}
+            {account
+              ? t("發送測試推播", "Send test push")
+              : t("送到通知中心", "Send to inbox")}
           </button>
         </Row>
         <small role="status">
           {sent
-            ? t(
-                "已加入通知中心，未發送手機推播。",
-                "Added to inbox. No device push sent.",
-              )
-            : t(
-                "僅供本機預覽，既有通知紀錄會保留。",
-                "Local preview only. Existing records are retained.",
-              )}
+            ? (messages[sent] ??
+              t(
+                "無法確認發送結果，請稍後再試。",
+                "Unable to confirm. Try again later.",
+              ))
+            : account
+              ? t(
+                  "僅發送到這台裝置，不會變更持倉提醒。",
+                  "Only this device will be notified. Price alerts stay unchanged.",
+                )
+              : t(
+                  "僅供本機預覽，既有通知紀錄會保留。",
+                  "Local preview only. Existing records are retained.",
+                )}
         </small>
       </article>
       <h3>
@@ -414,6 +468,7 @@ export function Inbox({
       ),
     };
   }
+  const [testTime, setTestTime] = useState<number>();
   const [events, setEvents] = useState<PriceEvent[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -421,7 +476,10 @@ export function Inbox({
     let active = true;
     pushApi()
       .then((data) => {
-        if (active) setEvents(data.events);
+        if (active) {
+          setEvents(data.events);
+          setTestTime(data.testTime);
+        }
       })
       .catch(() => {
         if (active) setError(true);
@@ -431,16 +489,23 @@ export function Inbox({
     };
   }, [demo]);
   const feed = [
-    ...tests.map((time) => ({
-      iso: time,
-      kind: "test" as const,
-      type: 1,
-      title: t("測試通知", "Test notification"),
-      body: t(
-        "這是本機測試訊息，未發送手機推播。",
-        "Local test only. No push sent.",
-      ),
-    })),
+    ...(demo ? tests : testTime ? [new Date(testTime).toISOString()] : []).map(
+      (time) => ({
+        iso: time,
+        kind: "test" as const,
+        type: 1,
+        title: t("測試通知", "Test notification"),
+        body: !demo
+          ? t(
+              "推播服務已接受測試通知。",
+              "Push service accepted the test notification.",
+            )
+          : t(
+              "這是本機測試訊息，未發送手機推播。",
+              "Local test only. No push sent.",
+            ),
+      }),
+    ),
     {
       iso: "2026-12-16T00:29Z",
       kind: "news" as const,

@@ -946,6 +946,12 @@ test("signed-in push retries failed registration and disconnects this device", a
       subscribe: async () =>
         (sub = {
           endpoint: "https://fcm.googleapis.com/fcm/send/mock",
+          toJSON() {
+            return {
+              endpoint: this.endpoint,
+              keys: { auth: "mock", p256dh: "mock" },
+            };
+          },
           unsubscribe: async () => {
             sub = null;
             return true;
@@ -986,6 +992,7 @@ test("signed-in push retries failed registration and disconnects this device", a
         },
       });
     calls.push(method);
+    if (method === "POST") return route.fulfill({ json: { status: "sent" } });
     return route.fulfill({
       status: calls.length === 1 ? 503 : 200,
       json: { ok: true },
@@ -1006,4 +1013,13 @@ test("signed-in push retries failed registration and disconnects this device", a
   await click("進入持倉首頁");
   await p.getByRole("button", { name: "通知中心" }).click();
   await expect(p.locator(".notice")).toContainText("XYZ 停利通知已觸發");
+  await click("返回");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  await click("發送測試推播");
+  await expect(p.getByText(/請先在上方開啟/)).toBeVisible();
+  await click("允許推播");
+  await expect(p.locator(".push-guide")).toContainText("已開啟推播");
+  await click("發送測試推播");
+  await expect(p.getByText(/推播服務已接受/)).toBeVisible();
+  expect(calls.slice(3)).toEqual(["PUT", "POST"]);
 });

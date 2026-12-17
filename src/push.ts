@@ -9,7 +9,13 @@ export type PriceEvent = {
 export async function pushApi(
   method = "GET",
   subscription?: PushSubscription,
-): Promise<{ publicKey: string | null; events: PriceEvent[] }> {
+  en?: boolean,
+): Promise<{
+  publicKey: string | null;
+  events: PriceEvent[];
+  testTime?: number;
+  status?: string;
+}> {
   if (!account) throw Error("No account");
   const response = await fetch("/api/v1/push", {
     method,
@@ -18,7 +24,9 @@ export async function pushApi(
       "X-RiskLens-Account": account.id,
       "Content-Type": "application/json",
     },
-    body: subscription ? JSON.stringify(subscription) : undefined,
+    body: subscription
+      ? JSON.stringify({ ...subscription.toJSON(), en })
+      : undefined,
     cache: "no-store",
   });
   if (!response.ok) throw Error("Push unavailable");

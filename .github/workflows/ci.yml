@@ -39,6 +39,7 @@ jobs:
           const file = "wrangler.json";
           const config = JSON.parse(readFileSync(file, "utf8"));
           config.vars = { ...config.vars, GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID, VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY || "" };
+          if (process.env.VAPID_PUBLIC_KEY) config.services = [{ binding: "MONITOR", service: "risklens-monitor" }];
           writeFileSync(file, JSON.stringify(config));
           JS
       - name: Deploy scheduled alerts when push is configured

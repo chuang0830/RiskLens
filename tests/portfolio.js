@@ -198,6 +198,23 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
     calls.push(options);
     return new Response(null, { status: 201 });
   });
+  const { default: worker } = await import("../server/monitor.js");
+  env.MONITOR = { fetch: (req) => worker.fetch(req, env) };
+  const test = async (cookie, id, body = sub) =>
+    (await (await api(cookie, id, "POST", body)).json()).status;
+  assert.equal(await test(a, "a"), "expired");
+  assert.equal(
+    await test(b, "b", { ...sub, keys: { ...sub.keys, auth: "a".repeat(22) } }),
+    "expired",
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(await test(b, "b"), "sent");
+  assert.equal(await test(b, "b"), "limited");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].headers.authorization, /^vapid /);
+  assert.ok((await (await api(b, "b")).json()).testTime);
+  assert.equal((await (await api(a, "a")).json()).testTime, undefined);
+  calls.length = 0;
   const time = new Date();
   time.setUTCHours(15, 0, 0, 0);
   time.setUTCDate(time.getUTCDate() + 1);

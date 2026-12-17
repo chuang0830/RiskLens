@@ -7,7 +7,8 @@ export async function onRequest({ env, request }) {
       headers: { "Cache-Control": "private, no-store" },
     });
   const { method, headers } = request;
-  if (!["GET", "PUT", "DELETE"].includes(method)) return reply(null, 405);
+  if (!["GET", "PUT", "DELETE", "POST"].includes(method))
+    return reply(null, 405);
   if (
     headers.get("X-RiskLens") !== "1" ||
     (method !== "GET" && headers.get("Origin") !== new URL(request.url).origin)
@@ -38,7 +39,15 @@ export async function onRequest({ env, request }) {
       )
       .bind(user.id)
       .all();
-    return reply({ publicKey: env.VAPID_PUBLIC_KEY || null, events: results });
+    const test = await db
+      .prepare("SELECT accepted_at FROM push_tests WHERE user_id=?")
+      .bind(user.id)
+      .first();
+    return reply({
+      publicKey: env.VAPID_PUBLIC_KEY || null,
+      events: results,
+      testTime: test?.accepted_at,
+    });
   }
   if (Number(headers.get("Content-Length")) > 4096) return reply(null, 413);
   const sub = await request.json().catch(() => null);
@@ -54,6 +63,22 @@ export async function onRequest({ env, request }) {
   const { p256dh, auth: key } = sub.keys || {};
   if (!/^[\w-]{87}$/.test(p256dh) || !/^[-\w]{22}$/.test(key))
     return reply(null, 400);
+  if (method === "POST") {
+    if (!env.MONITOR) return reply(null, 503);
+    const response = await env.MONITOR.fetch(
+      new Request("https://monitor.internal/test", {
+        method: "POST",
+        body: JSON.stringify({
+          user: user.id,
+          endpoint: sub.endpoint,
+          auth: key,
+          en: sub.en === true,
+        }),
+      }),
+    );
+    if (!response.ok) return reply(null, 502);
+    return reply(await response.json());
+  }
   try {
     await crypto.subtle.importKey(
       "raw",
