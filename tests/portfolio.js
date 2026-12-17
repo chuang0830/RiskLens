@@ -213,3 +213,25 @@ test("quotes validate market identity, venue fallback and previous close", async
   for (const symbol of ["BTC-USD", "OLD", "ZERO"])
     assert.equal((await get("US", symbol)).status, 503);
 });
+
+test("quote requests use Workers-compatible redirects and reject 3xx", async (t) => {
+  const { onRequest } =
+    await import("../functions/api/v1/trade-plans/quote.js");
+  const mock = t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: "https://example.invalid/" },
+      }),
+  );
+  const request = new Request(
+    "http://localhost/api/v1/trade-plans/quote?market=TW&symbol=2330",
+  );
+  const response = await onRequest({ request });
+  assert.equal(response.status, 503);
+  assert.equal(mock.mock.callCount(), 3);
+  for (const call of mock.mock.calls)
+    assert.equal(call.arguments[1].redirect, "manual");
+});

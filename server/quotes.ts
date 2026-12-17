@@ -6,7 +6,8 @@ const otc = new Set(
 );
 async function json(url: string) {
   const response = await fetch(url, {
-    redirect: "error",
+    // Workers supports manual redirects here. The response.ok check rejects 3xx.
+    redirect: "manual",
     signal: AbortSignal.timeout(5000),
     headers: {
       Accept: "application/json",
