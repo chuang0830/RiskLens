@@ -115,6 +115,7 @@ p {
 small {
   font-size: 12px;
   font-weight: 400;
+  margin-right: 6px;
 }
 .pill,
 .primary {
@@ -483,7 +484,7 @@ form .danger {
   letter-spacing: -0.2px;
 }
 .ledger th:nth-child(2) {
-  width: 32px;
+  width: 35px;
 }
 .ledger th:nth-child(3) {
   width: 18%;
