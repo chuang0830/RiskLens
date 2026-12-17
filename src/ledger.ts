@@ -4,7 +4,7 @@ import {
   type PositionSnapshot,
 } from "../shared/domain/position";
 import { calculateAlertLevels } from "../shared/asset-alerts";
-import { holdings, demoRate } from "./demo";
+import { holdings } from "./demo";
 export type Entry = {
   date: string;
   side: "初始" | "買入" | "賣出";
@@ -91,16 +91,15 @@ export function replay(h: Asset, entries: Entry[], en = false): Asset {
     basis = position?.costBasis ?? "0",
     cost = fmt(position?.averageCost ?? "0");
   const value = new Decimal(clean(h.price)).mul(q),
-    gain = value.minus(basis),
-    rate = h.m === 3 ? 1 : demoRate;
+    gain = value.minus(basis);
   const next = {
     ...h,
     q,
     cost,
     basis,
     entries: ordered,
-    value: value.mul(rate).toNumber(),
-    gain: gain.mul(rate).toNumber(),
+    value: value.toNumber(),
+    gain: gain.toNumber(),
     pct: +basis ? gain.div(basis).mul(100).toNumber() : 0,
   };
   if (!+q) return { ...next, risk: "", rules: blank() };
@@ -118,6 +117,14 @@ export function replay(h: Asset, entries: Entry[], en = false): Asset {
     };
   }
   return next;
+}
+// Holdings stay in their ledger currency. Conversion is display-only.
+export function convert(h: Asset, usd: boolean, rate: number | null) {
+  if ((h.m !== 3) === usd) return h;
+  if (!rate) return null;
+  const fx = (n: number) =>
+    (usd ? new Decimal(n).div(rate) : new Decimal(n).mul(rate)).toNumber();
+  return { ...h, value: fx(h.value), gain: fx(h.gain) };
 }
 export function summary(items: Asset[], market: number) {
   const group = items.filter((h) => !market || h.m === market);

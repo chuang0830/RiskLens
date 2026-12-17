@@ -146,3 +146,28 @@ test("catalog uses snapshots only for unavailable venues", async (t) => {
   );
   assert.ok(crypto.assets.every((a) => a.venue === "CRYPTO"));
 });
+
+test("v1 exchange rates preserve USD when USDT is unavailable", async (t) => {
+  const { onRequest } =
+    await import("../functions/api/v1/trade-plans/exchange-rates.js");
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url) =>
+    url.includes("frankfurter")
+      ? Response.json({
+          base: "USD",
+          quote: "TWD",
+          rate: 31.5,
+          date: "2026-12-17",
+        })
+      : new Response(null, { status: 503 }),
+  );
+  const request = new Request(
+    "http://localhost/api/v1/trade-plans/exchange-rates",
+  );
+  for (let i = 0; i < 2; i++) {
+    const reply = await onRequest({ request });
+    assert.deepEqual(await reply.json(), {
+      data: { USD: "31.5", USDT: null, date: "2026-12-17" },
+    });
+  }
+  assert.equal(fetchMock.mock.callCount(), 2);
+});

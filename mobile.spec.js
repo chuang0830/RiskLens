@@ -272,6 +272,11 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
 });
 
 async function mockGoogle(p) {
+  await p.route("**/trade-plans/exchange-rates", (route) =>
+    route.fulfill({
+      json: { data: { USD: "31", USDT: null, date: "2026-12-17" } },
+    }),
+  );
   let active = false;
   const data = { revision: 0, completed: false, prefs: null, holdings: [] };
   await p.route("**/api/v1/portfolio", (route) => {
@@ -730,6 +735,12 @@ test("signed-in settings and positions persist in isolated local D1", async ({
     await import("./server/portfolio.js");
   const proxy = await localDatabase();
   try {
+    let fx = "31.5";
+    await p.route("**/trade-plans/exchange-rates", (route) =>
+      route.fulfill({
+        json: { data: { USD: fx, USDT: null, date: "2026-12-17" } },
+      }),
+    );
     const db = proxy.env.DB;
     const account = {
       id: "mobile-test",
@@ -780,6 +791,20 @@ test("signed-in settings and positions persist in isolated local D1", async ({
     await p.evaluate(() => localStorage.clear());
     await p.reload();
     await expect(p.locator("html")).toHaveAttribute("data-theme", "light");
+    const total = p.locator(".summary strong");
+    await expect(total).toHaveText("NT$6,300");
+    await expect(p.locator(".summary")).toContainText("US$200.00");
+    fx = null;
+    await click("更新匯率");
+    await expect(p.locator(".summary")).toContainText("匯率暫時無法取得");
+    await expect(total).toHaveText("—");
+    await p.locator("main > nav").getByRole("button", { name: /美股/ }).click();
+    await expect(total).toHaveText("US$200.00");
+    fx = "33";
+    await click("更新匯率");
+    await expect(p.locator(".summary")).toContainText("NT$6,600");
+    await p.locator("main > nav").getByRole("button", { name: /全部/ }).click();
+    await expect(total).toHaveText("NT$6,600");
     const card = p.locator(".holding").filter({ hasText: "NVDA" });
     await expect(card.getByRole("switch", { name: /停損/ })).toBeChecked();
     await card.getByText("編輯", { exact: true }).first().click();

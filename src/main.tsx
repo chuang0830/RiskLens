@@ -1,3 +1,4 @@
+import { useRates } from "./rates";
 import { load, restored, saveHolding, logout } from "./storage";
 import { auth } from "./auth";
 import { LanguageCompare } from "./LanguageCompare";
@@ -9,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { ArrowLeft, Settings, Bell, Eye, EyeOff, Plus, X } from "lucide-react";
 import { AssetForm, History, Trade, type Action } from "./Forms";
 import {
+  convert,
   checkLevels,
   validLevel,
   initial,
@@ -28,7 +30,7 @@ import {
 } from "./Preferences";
 const amount = (n: number, usd = false) =>
   (usd ? "US$" : "NT$") +
-  (n / (usd ? demoRate : 1)).toLocaleString("en-US", {
+  n.toLocaleString("en-US", {
     minimumFractionDigits: usd ? 2 : 0,
     maximumFractionDigits: usd ? 2 : 0,
   });
@@ -188,9 +190,16 @@ function App({ fresh = false }: { fresh?: boolean }) {
     );
     dismiss();
   }
-  const summaries = markets.map((_, i) => summary(holdings, i));
+  const { rate, date, loading, reload } = useRates(fresh);
   const list = holdings.filter((h) => !m || m === h.m);
   const usd = m === 0 ? base === "USD" : m !== 3;
+  const available = list.every(
+    (h) => rate || (h.m !== 3) === usd || !Number(h.q),
+  );
+  const valued = holdings
+    .map((h) => convert(h, usd, rate))
+    .filter((h): h is Asset => h !== null);
+  const summaries = markets.map((_, i) => summary(valued, i));
   const [total, day, dp, gain, gp] = summaries[m];
   const show = (s: string) => (hidden ? "••••" : s);
   const money = (n: number) => show(amount(n, usd));
@@ -201,12 +210,14 @@ function App({ fresh = false }: { fresh?: boolean }) {
     </span>
   );
   const rows = m
-    ? list.map((h, i) => ({
-        name: h.id,
-        value: h.value,
-        gain: h.gain,
-        color: [colors[m], "#887adc", "#cf8c4b", "#65b99f"][i % 4],
-      }))
+    ? valued
+        .filter((h) => h.m === m)
+        .map((h, i) => ({
+          name: h.id,
+          value: h.value,
+          gain: h.gain,
+          color: [colors[m], "#887adc", "#cf8c4b", "#65b99f"][i % 4],
+        }))
     : markets.slice(1).map((name, i) => ({
         name: en ? labels[i + 1] : name,
         value: summaries[i + 1][0],
@@ -294,44 +305,60 @@ function App({ fresh = false }: { fresh?: boolean }) {
                 : "總資產"}
             {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
-          {!!list.length && !fresh && (
+          {!!list.length && (
             <button
               className="pill"
+              disabled={fresh && loading}
               onClick={() =>
-                refresh("模擬更新 " + new Date().toLocaleTimeString("zh-TW"))
+                fresh
+                  ? reload()
+                  : refresh(
+                      "模擬更新 " + new Date().toLocaleTimeString("zh-TW"),
+                    )
               }
             >
-              {t("更新報價", "Refresh")}
+              {fresh ? t("更新匯率", "Refresh FX") : t("更新報價", "Refresh")}
             </button>
           )}
         </header>
-        <strong>{money(total)}</strong>
+        <strong>{available ? money(total) : "—"}</strong>
         {!!list.length && (
           <>
             {" "}
             <div>
               {t("今日", "Today")}
               {"　"}
-              {profit(day, dp)}
+              {available ? profit(day, dp) : "—"}
             </div>
             <header className="wrap">
               <div>
-                {t("累積損益", "Total P&L")} {profit(gain, gp)}
+                {t("累積損益", "Total P&L")}{" "}
+                {available ? profit(gain, gp) : "—"}
               </div>
-              {(!m || usd !== (base === "USD")) && (
-                <span>≈ {show(amount(total, !usd))}</span>
+              {rate && (!m || usd !== (base === "USD")) && (
+                <span>
+                  ≈ {show(amount(usd ? total * rate : total / rate, !usd))}
+                </span>
               )}
             </header>
             <small>
               {fresh
-                ? t("模擬報價及匯率", "Simulated prices and FX")
+                ? loading
+                  ? t("讀取匯率中…", "Loading FX…")
+                  : rate
+                    ? t("模擬報價", "Simulated prices") + " · " + (date ?? "")
+                    : t("匯率暫時無法取得", "FX unavailable")
                 : en
                   ? "Updated " +
                     (updated.startsWith("2026")
                       ? "Dec 16, 2026 17:34"
                       : updated.slice(5))
                   : "報價更新於 " + updated}
-              {"　"}USD/TWD {demoRate.toFixed(3)}
+              {rate && (
+                <span>
+                  {"　"}USD/TWD {rate.toFixed(3)}
+                </span>
+              )}
             </small>
           </>
         )}{" "}
@@ -372,45 +399,55 @@ function App({ fresh = false }: { fresh?: boolean }) {
             </section>
           ) : (
             <Chart
-              data={trend(m, summaries)}
+              data={trend(
+                m,
+                markets.map((_, i) =>
+                  summary(
+                    holdings.map((h) => convert(h, false, demoRate)!),
+                    i,
+                  ),
+                ),
+              )}
               en={en}
               market={m}
               hidden={hidden}
               usd={usd}
             />
           )}
-          <section>
-            <h2>
-              {en
-                ? m
-                  ? "Holdings mix"
-                  : "Market allocation"
-                : m
-                  ? m === 2
-                    ? "幣種占比"
-                    : "個股占比"
-                  : "市場占比"}
-            </h2>
-            <div className="bar">
-              {rows.map((r) => (
-                <i
-                  key={r.name}
-                  style={{ background: r.color, flex: r.value }}
-                />
-              ))}
-            </div>
-            {rows.map((r) => (
-              <div className="row" key={r.name}>
-                <div>
-                  <i style={{ background: r.color }} />
-                  {r.name}{" "}
-                  <span>{((100 * r.value) / (total || 1)).toFixed(1)}%</span>
-                </div>
-                <div>{money(r.value)}</div>
-                {profit(r.gain)}
+          {available && (
+            <section>
+              <h2>
+                {en
+                  ? m
+                    ? "Holdings mix"
+                    : "Market allocation"
+                  : m
+                    ? m === 2
+                      ? "幣種占比"
+                      : "個股占比"
+                    : "市場占比"}
+              </h2>
+              <div className="bar">
+                {rows.map((r) => (
+                  <i
+                    key={r.name}
+                    style={{ background: r.color, flex: r.value }}
+                  />
+                ))}
               </div>
-            ))}
-          </section>
+              {rows.map((r) => (
+                <div className="row" key={r.name}>
+                  <div>
+                    <i style={{ background: r.color }} />
+                    {r.name}{" "}
+                    <span>{((100 * r.value) / (total || 1)).toFixed(1)}%</span>
+                  </div>
+                  <div>{money(r.value)}</div>
+                  {profit(r.gain)}
+                </div>
+              ))}
+            </section>
+          )}
           <section>
             <header>
               <h2>
@@ -428,147 +465,163 @@ function App({ fresh = false }: { fresh?: boolean }) {
               </button>
             </header>
 
-            {list.map((h, i) => (
-              <div key={assetKey(h)}>
-                {h.m !== list[i - 1]?.m && (
-                  <h3>
-                    <i style={{ background: colors[h.m] }} />
-                    {en ? labels[h.m] : markets[h.m]}
-                  </h3>
-                )}
-                <div className="holding">
-                  <header>
-                    <b>{h.id}</b>
-                    <small>
-                      {en && h.synthetic
-                        ? "Price based on initial cost"
-                        : h.name}
-                    </small>
-                    <b>{money(h.value)}</b>
-                  </header>
-                  <div className="wrap">
-                    {show(h.price + " " + (h.m === 3 ? "TWD" : "USD"))}{" "}
-                    <span className={h.day > 0 ? "up" : "down"}>
-                      {percent(h.day)}
-                    </span>
-                    <span>
-                      {show(
-                        h.q +
-                          (en
-                            ? " × Cost "
-                            : (h.m === 2 ? " 顆" : " 股") + " × 成本 ") +
-                          h.cost,
-                      )}
-                    </span>
-                  </div>
-                  <div className="right">{profit(h.gain, h.pct)}</div>
-                  {sides.map((t) => {
-                    const key = h.id + t,
-                      a = validLevel(h.rules[t].price) ? h.rules[t] : undefined;
-                    return (
-                      <div className="alert" key={t}>
-                        <button
-                          onClick={() =>
-                            edit({ title: (en ? "Edit " : "編輯 ") + h.id, h })
-                          }
-                        >
-                          <b>
-                            {en ? (t === "停損" ? "Stop" : "Target") : t}{" "}
-                            {a ? (
-                              show((h.m === 3 ? "NT$" : "US$") + a.price)
-                            ) : (
-                              <span>{en ? "Not set" : "未設定"}</span>
-                            )}
-                          </b>
-                          <small>
-                            {a?.triggered ? (
-                              <em>
-                                {en ? "Triggered · Off" : "已觸發・已自動關閉"}
-                              </em>
-                            ) : en ? (
-                              a?.on ? (
-                                "Alert on"
+            {list.map((h, i) => {
+              const display = convert(h, usd, rate);
+              return (
+                <div key={assetKey(h)}>
+                  {h.m !== list[i - 1]?.m && (
+                    <h3>
+                      <i style={{ background: colors[h.m] }} />
+                      {en ? labels[h.m] : markets[h.m]}
+                    </h3>
+                  )}
+                  <div className="holding">
+                    <header>
+                      <b>{h.id}</b>
+                      <small>
+                        {en && h.synthetic
+                          ? "Price based on initial cost"
+                          : h.name}
+                      </small>
+                      <b>
+                        {display
+                          ? money(display.value)
+                          : show(amount(h.value, h.m !== 3))}
+                      </b>
+                    </header>
+                    <div className="wrap">
+                      {show(h.price + " " + (h.m === 3 ? "TWD" : "USD"))}{" "}
+                      <span className={h.day > 0 ? "up" : "down"}>
+                        {percent(h.day)}
+                      </span>
+                      <span>
+                        {show(
+                          h.q +
+                            (en
+                              ? " × Cost "
+                              : (h.m === 2 ? " 顆" : " 股") + " × 成本 ") +
+                            h.cost,
+                        )}
+                      </span>
+                    </div>
+                    <div className="right">
+                      {display ? profit(display.gain, h.pct) : "—"}
+                    </div>
+                    {sides.map((t) => {
+                      const key = h.id + t,
+                        a = validLevel(h.rules[t].price)
+                          ? h.rules[t]
+                          : undefined;
+                      return (
+                        <div className="alert" key={t}>
+                          <button
+                            onClick={() =>
+                              edit({
+                                title: (en ? "Edit " : "編輯 ") + h.id,
+                                h,
+                              })
+                            }
+                          >
+                            <b>
+                              {en ? (t === "停損" ? "Stop" : "Target") : t}{" "}
+                              {a ? (
+                                show((h.m === 3 ? "NT$" : "US$") + a.price)
                               ) : (
-                                "Alert off"
-                              )
-                            ) : (
-                              "通知：" + (a?.on ? "開啟" : "關閉")
-                            )}
-                            {a
-                              ? (en ? " · " : "・距現價 ") +
-                                percent(
-                                  (Number(clean(h.price)) / Number(a.price) -
-                                    1) *
-                                    100,
+                                <span>{en ? "Not set" : "未設定"}</span>
+                              )}
+                            </b>
+                            <small>
+                              {a?.triggered ? (
+                                <em>
+                                  {en
+                                    ? "Triggered · Off"
+                                    : "已觸發・已自動關閉"}
+                                </em>
+                              ) : en ? (
+                                a?.on ? (
+                                  "Alert on"
+                                ) : (
+                                  "Alert off"
                                 )
-                              : ""}
-                          </small>
-                        </button>
-                        <button
-                          className="switch"
-                          role="switch"
-                          aria-label={
-                            en
-                              ? h.id +
-                                (t === "停損"
-                                  ? " stop-loss alert"
-                                  : " take-profit alert")
-                              : key
-                          }
-                          disabled={!a}
-                          aria-checked={!!a?.on}
-                          onClick={() =>
-                            a &&
-                            update(
-                              holdings.map((item) =>
-                                item !== h
-                                  ? item
-                                  : checkLevels({
-                                      ...h,
-                                      rules: {
-                                        ...h.rules,
-                                        [t]: { price: a.price, on: !a.on },
-                                      },
-                                    }),
-                              ),
-                            )
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                  <div className="actions">
-                    <button
-                      onClick={() =>
-                        edit({ title: (en ? "Edit " : "編輯 ") + h.id, h })
-                      }
-                    >
-                      {t("編輯", "Edit")}
-                    </button>
-                    <button
-                      onClick={() =>
-                        edit({
-                          title: t("刪除持倉", "Delete position"),
-                          h,
-                          remove: true,
-                        })
-                      }
-                    >
-                      {t("刪除", "Delete")}
-                    </button>
+                              ) : (
+                                "通知：" + (a?.on ? "開啟" : "關閉")
+                              )}
+                              {a
+                                ? (en ? " · " : "・距現價 ") +
+                                  percent(
+                                    (Number(clean(h.price)) / Number(a.price) -
+                                      1) *
+                                      100,
+                                  )
+                                : ""}
+                            </small>
+                          </button>
+                          <button
+                            className="switch"
+                            role="switch"
+                            aria-label={
+                              en
+                                ? h.id +
+                                  (t === "停損"
+                                    ? " stop-loss alert"
+                                    : " take-profit alert")
+                                : key
+                            }
+                            disabled={!a}
+                            aria-checked={!!a?.on}
+                            onClick={() =>
+                              a &&
+                              update(
+                                holdings.map((item) =>
+                                  item !== h
+                                    ? item
+                                    : checkLevels({
+                                        ...h,
+                                        rules: {
+                                          ...h.rules,
+                                          [t]: { price: a.price, on: !a.on },
+                                        },
+                                      }),
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                    <div className="actions">
+                      <button
+                        onClick={() =>
+                          edit({ title: (en ? "Edit " : "編輯 ") + h.id, h })
+                        }
+                      >
+                        {t("編輯", "Edit")}
+                      </button>
+                      <button
+                        onClick={() =>
+                          edit({
+                            title: t("刪除持倉", "Delete position"),
+                            h,
+                            remove: true,
+                          })
+                        }
+                      >
+                        {t("刪除", "Delete")}
+                      </button>
+                    </div>
+                    <History en={en} h={h} edit={edit} show={show} />
                   </div>
-                  <History en={en} h={h} edit={edit} show={show} />
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </section>
         </>
       )}
       <p>
         {fresh
           ? t(
-              "報價與匯率為模擬資料，尚未啟用推播。",
-              "Quotes and exchange rates are simulated. Push is not active yet.",
+              "個股與加密貨幣報價為模擬資料，尚未啟用推播。",
+              "Asset prices are simulated. Push is not active yet.",
             )
           : t(
               "畫面預覽 · 模擬持倉重新整理後重設",

@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from "vite";
 import { onRequest } from "./functions/api/auth.js";
 import { onRequest as portfolio } from "./functions/api/v1/portfolio.js";
 import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catalog.js";
+import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
@@ -26,6 +27,7 @@ export default defineConfig(({ mode }) => {
             ["/api/auth", onRequest],
             ["/api/v1/portfolio", portfolio],
             ["/api/v1/trade-plans/asset-catalog", catalog],
+            ["/api/v1/trade-plans/exchange-rates", rates],
           ]);
           let proxy;
           server.httpServer?.once("close", async () => {
