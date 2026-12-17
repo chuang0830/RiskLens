@@ -1338,3 +1338,39 @@ body:has(.welcome) {
   display: block;
   padding: 10px 12px;
 }
+
+.alert-confirmation:not(:empty) {
+  position: fixed;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 12px 20px;
+  border-radius: 24px;
+  color: var(--bg);
+  background: var(--text);
+  box-shadow: 0 4px 18px #0003;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+.alert-confirmation > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+}
+.alert-confirmation > div + div {
+  margin-top: 6px;
+}
+.alert-confirmation span {
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+.alert-confirmation .combined {
+  color: var(--dim);
+}

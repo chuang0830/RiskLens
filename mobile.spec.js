@@ -268,7 +268,53 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
   await expect(target).toBeChecked();
   await d.getByText("儲存", { exact: true }).click();
   await expect(card.getByRole("switch", { name: "MSFT停損" })).toBeDisabled();
-  await expect(card.getByRole("switch", { name: "MSFT停利" })).toBeChecked();
+  const profit = card.getByRole("switch", { name: "MSFT停利" });
+  await expect(profit).toBeChecked();
+  const message = p.locator(".alert-confirmation");
+  await expect(message).toHaveText("MSFT停利通知已開啟");
+  await profit.click();
+  await expect(message).toHaveText("MSFT停利通知已關閉");
+  await expect(message.locator(".up")).toHaveCSS(
+    "background-color",
+    "rgb(255, 68, 55)",
+  );
+  await profit.click();
+  await expect(message).toHaveText("MSFT停利通知已開啟");
+  await card.locator(".actions").getByText("編輯").click();
+  await price.fill("1");
+  await stop.click();
+  await target.click();
+  await d.getByText("儲存", { exact: true }).click();
+  await expect(message).toHaveText("MSFT停損通知已開啟，停利通知已關閉");
+  await expect(message.locator("span")).toHaveCount(1);
+  await expect(message.locator(".combined")).toHaveCSS(
+    "background-color",
+    "rgb(142, 155, 169)",
+  );
+  await card.locator(".actions").getByText("編輯").click();
+  await target.click();
+  await d.getByText("儲存", { exact: true }).click();
+  await expect(message).toHaveText("MSFT停損、停利通知已開啟");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  await p.locator(".colors").click();
+  await p.getByRole("button", { name: "返回", exact: true }).click();
+  await card.locator(".actions").getByText("編輯").click();
+  await stop.click();
+  await target.click();
+  await d.getByText("儲存", { exact: true }).click();
+  await expect(message).toHaveText("MSFT停損、停利通知已關閉");
+  await expect(message.locator("span")).toHaveCount(1);
+  await expect(message.locator(".combined")).toHaveCSS(
+    "background-color",
+    "rgb(142, 155, 169)",
+  );
+  await card.getByRole("switch", { name: "MSFT停損" }).click();
+  await card.getByRole("switch", { name: "MSFT停損" }).click();
+  await expect(message).toHaveText("MSFT停損通知已關閉");
+  await expect(message.locator(".down")).toHaveCSS(
+    "background-color",
+    "rgb(255, 68, 55)",
+  );
 });
 
 async function mockGoogle(p) {
@@ -816,6 +862,9 @@ test("signed-in settings and positions persist in isolated local D1", async ({
     );
     await d.getByRole("button", { name: "儲存", exact: true }).click();
     await (await saved).finished();
+    await expect(p.locator(".alert-confirmation")).toHaveText(
+      "NVDA停損通知已開啟",
+    );
     await p.evaluate(() => localStorage.clear());
     await p.reload();
     await expect(p.locator("html")).toHaveAttribute("data-theme", "light");

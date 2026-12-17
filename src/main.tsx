@@ -1,7 +1,7 @@
 import { HistoryChart } from "./HistoryChart";
 import { useQuotes, assetKey } from "./quotes";
 import { useRates } from "./rates";
-import { load, restored, saveHolding, logout } from "./storage";
+import { load, restored, saveHolding, logout, flushed } from "./storage";
 import { auth } from "./auth";
 import { LanguageCompare } from "./LanguageCompare";
 import { Install, mobileBrowser } from "./Install";
@@ -173,14 +173,67 @@ function App({ fresh = false }: { fresh?: boolean }) {
       fresh ? (quotes[assetKey(asset)]?.price.toString() ?? null) : asset.price,
     );
   const dismiss = () => edit(undefined);
+  const [confirmation, confirmAlert] =
+    useState<{ dots: (typeof sides)[number][]; text: string }[]>();
+  const latestChange = useRef(0);
+  useEffect(() => {
+    if (!confirmation) return;
+    const timer = window.setTimeout(() => confirmAlert(undefined), 2800);
+    return () => window.clearTimeout(timer);
+  }, [confirmation]);
   function update(next: Asset[]) {
+    const changed = next.find((item) => !holdings.includes(item));
+    const removed = holdings.find((item) => !next.includes(item));
+    const revision = ++latestChange.current;
+    confirmAlert(undefined);
     if (fresh) {
-      const changed = next.find((item) => !holdings.includes(item));
-      const removed = holdings.find((item) => !next.includes(item));
       if (changed) saveHolding(changed);
       else if (removed) saveHolding(removed, true);
     }
     setHoldings(next);
+    if (!changed) return;
+    const previous = holdings.find((h) => assetKey(h) === assetKey(changed));
+    const editing = action?.h && action.index === undefined && !action.remove;
+    const dots = sides.filter((side) => {
+      const rule = changed.rules[side];
+      if (rule.triggered) return false;
+      return (
+        rule.on !== Boolean(previous?.rules[side].on) ||
+        (editing && validLevel(rule.price))
+      );
+    });
+    if (!dots.length) return;
+    const describe = (side: (typeof sides)[number]) => {
+      const on = changed.rules[side].on;
+      const name = side === "停損" ? "stop-loss" : "take-profit";
+      return en
+        ? name + " alert " + (on ? "enabled" : "disabled")
+        : side + "通知已" + (on ? "開啟" : "關閉");
+    };
+    const prefix = changed.id + (en ? " " : "");
+    const messages = editing
+      ? [
+          {
+            dots,
+            text:
+              prefix +
+              (dots.length === 2 &&
+              changed.rules.停損.on === changed.rules.停利.on
+                ? t(
+                    "停損、停利通知已" +
+                      (changed.rules.停損.on ? "開啟" : "關閉"),
+                    "stop-loss and take-profit alerts " +
+                      (changed.rules.停損.on ? "enabled" : "disabled"),
+                  )
+                : dots.map(describe).join(en ? ", " : "，")),
+          },
+        ]
+      : dots.map((side) => ({ dots: [side], text: prefix + describe(side) }));
+    if (!fresh) confirmAlert(messages);
+    else
+      void flushed().then((ok) => {
+        if (ok && latestChange.current === revision) confirmAlert(messages);
+      });
   }
   function save(asset: Asset | null) {
     const previous = action?.h;
@@ -698,6 +751,23 @@ function App({ fresh = false }: { fresh?: boolean }) {
           {t("返回登入頁", "Back to sign-in")}
         </a>
       )}
+      <div role="status" className="alert-confirmation">
+        {confirmation?.map(({ dots, text }) => (
+          <div key={dots.join()}>
+            <span
+              aria-hidden="true"
+              className={
+                dots.length > 1
+                  ? "combined"
+                  : dots[0] === "停利"
+                    ? "up"
+                    : "down"
+              }
+            />
+            {text}
+          </div>
+        ))}
+      </div>
       {action && (
         <Sheet en={en} title={action.title} close={dismiss}>
           {hidden && action.h ? (
