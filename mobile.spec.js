@@ -272,6 +272,9 @@ test("edit requires a valid level per notification", async ({ page: p }) => {
 });
 
 async function mockGoogle(p) {
+  await p.route("**/api/v1/push", (r) =>
+    r.fulfill({ json: { events: [], publicKey: null } }),
+  );
   await p.route("**/trade-plans/quote?*", (route) =>
     route.fulfill({
       json: {
@@ -370,11 +373,9 @@ test("first visit without demo data", async ({ page: p }) => {
   await expect(p.getByLabel("主要貨幣")).toHaveValue("USD");
   await click("下一步");
   await expect(p.getByText(/如何開啟|收合|加入主畫面|尚未串接/)).toHaveCount(0);
-  await expect(p.getByText("稍後再說")).toBeVisible();
+  await expect(p.getByText("進入持倉首頁")).toBeVisible();
   await p.screenshot({ path: "screenshots/notifications.png", fullPage: true });
-  await click("開啟手機推播");
-  await expect(p.getByRole("status")).toContainText("允許");
-  await click("開始使用");
+  await click("進入持倉首頁");
   await expect(p.locator("strong")).toHaveText("US$0.00");
   await expect(p.locator("nav")).not.toContainText("台股");
   await p.screenshot({ path: "screenshots/empty.png" });
@@ -433,7 +434,7 @@ for (const device of ["iPhone", "Android", "desktop", "standalone"]) {
     await expect(p.locator(".welcome")).toBeVisible();
     await p.getByText("使用 Google 登入").click();
     await p.getByText("下一步").click();
-    await p.getByText("稍後再說").click();
+    await p.getByText("進入持倉首頁").click();
     await expect(p.locator(".empty")).toBeVisible();
     await p.close();
   });
@@ -794,7 +795,7 @@ test("signed-in settings and positions persist in isolated local D1", async ({
       p.getByRole("button", { name, exact: true }).click();
     await p.goto("http://127.0.0.1:5186/?portfolio");
     await click("下一步");
-    await p.getByText("稍後再說", { exact: true }).click();
+    await p.getByText("進入持倉首頁", { exact: true }).click();
     await click("設定");
     await p.getByLabel("外觀").selectOption("light");
     await p.getByLabel("Risk %").fill("7");
@@ -896,16 +897,113 @@ test("mixed live quotes never include cost as a missing market price", async ({
         })
       : r.fulfill({ status: 503 });
   });
+  await p.route("**/assets/*/daily-close", (route) => {
+    const url = decodeURIComponent(route.request().url());
+    if (!prices.CRYPTO && url.includes("CRYPTO:CRYPTO:ABC"))
+      return route.fulfill({ status: 503 });
+    return route.fulfill({
+      json: {
+        data: [
+          { date: "2026-12-10", price: "10" },
+          { date: "2026-12-11", price: "20" },
+        ],
+      },
+    });
+  });
   await p.goto("http://127.0.0.1:5186/?portfolio");
   const total = p.locator(".summary strong");
   await expect(total).toHaveText("NT$1,000");
   await expect(p.locator(".summary")).toContainText("+NT$500");
   await expect(p.locator(".summary")).toContainText("+NT$695");
+  const chart = p.getByRole("img", { name: "近 90 天回算市值走勢" });
+  await expect(chart).toBeVisible();
+  await expect(chart).toContainText("12/10");
+  await expect(chart).toContainText("12/11");
+  await expect(chart.locator("path[stroke-width]")).toHaveAttribute(
+    "d",
+    /^M54 .+L336 /,
+  );
   prices.CRYPTO = null;
   await p.getByRole("button", { name: "更新報價" }).click();
   await expect(total).toHaveText("—");
   await expect(p.locator(".summary")).not.toContainText("≈");
   await expect(p.locator(".holding").nth(1)).toContainText("無報價");
+  await expect(p.getByText(/歷史收盤價不足/)).toBeVisible();
   await p.locator("main > nav").getByRole("button", { name: /台股/ }).click();
   await expect(total).toHaveText("NT$100");
+  await expect(chart).toBeVisible();
+  await expect(chart).toContainText("20.9");
+});
+
+test("signed-in push retries failed registration and disconnects this device", async ({
+  page: p,
+}) => {
+  await mockGoogle(p);
+  await p.addInitScript(() => {
+    let sub = null;
+    const manager = {
+      getSubscription: async () => sub,
+      subscribe: async () =>
+        (sub = {
+          endpoint: "https://fcm.googleapis.com/fcm/send/mock",
+          unsubscribe: async () => {
+            sub = null;
+            return true;
+          },
+        }),
+    };
+    const registration = { pushManager: manager };
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: {
+        register: async () => registration,
+        ready: Promise.resolve(registration),
+        getRegistration: async () => registration,
+      },
+    });
+    Object.defineProperty(window, "Notification", {
+      value: {
+        permission: "granted",
+        requestPermission: async () => "granted",
+      },
+    });
+  });
+  const calls = [];
+  await p.route("**/api/v1/push", (route) => {
+    const method = route.request().method();
+    if (method === "GET")
+      return route.fulfill({
+        json: {
+          publicKey: "test",
+          events: [
+            {
+              symbol: "XYZ",
+              side: "target",
+              level: "125",
+              currency: "USD",
+              time: Date.now(),
+            },
+          ],
+        },
+      });
+    calls.push(method);
+    return route.fulfill({
+      status: calls.length === 1 ? 503 : 200,
+      json: { ok: true },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?welcome");
+  const click = (name) =>
+    p.getByText(name, { exact: true }).click({ timeout: 5000 });
+  await click("使用 Google 登入");
+  await click("下一步");
+  await click("允許推播");
+  await expect(p.locator(".push-guide")).toContainText("設定未完成");
+  await click("允許推播");
+  await expect(p.locator(".push-guide")).toContainText("已開啟推播");
+  await click("關閉此裝置推播");
+  await expect(p.locator(".push-guide")).not.toContainText("已開啟推播");
+  expect(calls).toEqual(["PUT", "PUT", "DELETE"]);
+  await click("進入持倉首頁");
+  await p.getByRole("button", { name: "通知中心" }).click();
+  await expect(p.locator(".notice")).toContainText("XYZ 停利通知已觸發");
 });

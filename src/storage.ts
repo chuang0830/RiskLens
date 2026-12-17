@@ -1,3 +1,4 @@
+import { disconnectPush } from "./push";
 import { auth, account, accountKey } from "./auth";
 import { replay, type Asset } from "./ledger";
 import type { Prefs } from "./Preferences";
@@ -128,6 +129,7 @@ export async function flushed() {
 export async function logout() {
   try {
     await flushed();
+    await disconnectPush().catch(() => {});
     await auth("DELETE");
     location.replace("?welcome");
   } catch {

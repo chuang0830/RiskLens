@@ -1,3 +1,4 @@
+import { pushApi, type PriceEvent } from "./push";
 import { portfolio, savePrefs, logout } from "./storage";
 import { account, accountKey } from "./auth";
 import { PushGuide } from "./PushGuide";
@@ -413,6 +414,22 @@ export function Inbox({
       ),
     };
   }
+  const [events, setEvents] = useState<PriceEvent[]>([]);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (demo) return;
+    let active = true;
+    pushApi()
+      .then((data) => {
+        if (active) setEvents(data.events);
+      })
+      .catch(() => {
+        if (active) setError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [demo]);
   const feed = [
     ...tests.map((time) => ({
       iso: time,
@@ -438,6 +455,16 @@ export function Inbox({
     triggered("AAPL", "stop", "US$195.00", "2026-12-15T14:54Z"),
   ]
     .filter((r) => demo || r.kind === "test")
+    .concat(
+      events.map((e) =>
+        triggered(
+          e.symbol,
+          e.side,
+          (e.currency === "TWD" ? "NT$" : "US$") + e.level,
+          new Date(e.time).toISOString(),
+        ),
+      ),
+    )
     .map((r) => ({ ...r, ...local(r.iso, zone) }))
     .sort((a, b) => Date.parse(b.iso) - Date.parse(a.iso));
   const [active, setActive] = useState<(typeof feed)[number]>();
@@ -533,7 +560,11 @@ export function Inbox({
         ))}
       </nav>
       {!feed.some((r) => !filter || r.type === filter) && (
-        <p>{t("目前沒有通知", "No notifications yet")}</p>
+        <p>
+          {error
+            ? t("無法載入通知紀錄", "Unable to load notifications")
+            : t("目前沒有通知", "No notifications yet")}
+        </p>
       )}
       {Array.from(new Set(feed.map((r) => r.date))).map((day) => {
         const rows = feed.filter(

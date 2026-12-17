@@ -1,3 +1,4 @@
+import { HistoryChart } from "./HistoryChart";
 import { useQuotes, assetKey } from "./quotes";
 import { useRates } from "./rates";
 import { load, restored, saveHolding, logout } from "./storage";
@@ -148,7 +149,7 @@ function Sheet({
 
 function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
-    [panel, open] = useState(""),
+    [panel, open] = useState(fresh && params.has("inbox") ? "通知中心" : ""),
     [read, mark] = useState(fresh),
     [tests, record] = useState<string[]>([]),
     [updated, refresh] = useState("2026年12月16日 下午5:34");
@@ -408,14 +409,22 @@ function App({ fresh = false }: { fresh?: boolean }) {
         </section>
       ) : (
         <>
-          {changed ? (
+          {fresh ? (
+            <HistoryChart
+              holdings={holdings}
+              market={m}
+              rate={rate}
+              usd={usd}
+              hidden={hidden}
+              en={en}
+              attempt={attempt}
+            />
+          ) : changed ? (
             <section>
               <h2>{en ? "Portfolio value" : "資產變化"}</h2>
               <small>
                 {t(
-                  fresh
-                    ? "暫無歷史報價。"
-                    : "模擬持倉已變更，暫無對應歷史報價。",
+                  "模擬持倉已變更，暫無對應歷史報價。",
                   "No history for the edited portfolio.",
                 )}
               </small>
@@ -671,8 +680,8 @@ function App({ fresh = false }: { fresh?: boolean }) {
       <p>
         {fresh
           ? t(
-              "報價可能延遲，休市時顯示最近成交價。尚未啟用推播。",
-              "Prices may be delayed. Closed markets show the last trade. Push is not active yet.",
+              "報價可能延遲，休市時顯示最近成交價。",
+              "Prices may be delayed. Closed markets show the last trade.",
             )
           : t(
               "畫面預覽 · 模擬持倉重新整理後重設",
@@ -734,7 +743,8 @@ async function entry() {
       if (e.persisted) location.reload();
     });
     setTimeout(
-      () => location.replace("?welcome"),
+      () =>
+        location.replace(params.has("inbox") ? "?welcome&inbox" : "?welcome"),
       Math.max(0, user.expires * 1000 - Date.now()),
     );
     return (await load()) ? <App fresh /> : <Setup />;

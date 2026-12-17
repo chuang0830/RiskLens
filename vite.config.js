@@ -1,3 +1,5 @@
+import { onRequest as push } from "./functions/api/v1/push.js";
+import { onRequest as history } from "./functions/api/v1/trade-plans/assets/[assetId]/daily-close.js";
 import { onRequest as quote } from "./functions/api/v1/trade-plans/quote.js";
 import { defineConfig, loadEnv } from "vite";
 import { onRequest } from "./functions/api/auth.js";
@@ -6,7 +8,11 @@ import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catal
 import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
-  const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
+  const { GOOGLE_CLIENT_ID, VAPID_PUBLIC_KEY } = loadEnv(
+    mode,
+    process.cwd(),
+    "GOOGLE_CLIENT_ID",
+  );
   if (
     !/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(
       GOOGLE_CLIENT_ID || "",
@@ -26,6 +32,7 @@ export default defineConfig(({ mode }) => {
         configureServer(server) {
           const routes = new Map([
             ["/api/auth", onRequest],
+            ["/api/v1/push", push],
             ["/api/v1/portfolio", portfolio],
             ["/api/v1/trade-plans/asset-catalog", catalog],
             ["/api/v1/trade-plans/exchange-rates", rates],
@@ -37,7 +44,10 @@ export default defineConfig(({ mode }) => {
           });
           server.middlewares.use(async (req, res, next) => {
             const path = req.url?.split("?")[0];
-            const handler = routes.get(path);
+            const id = path.match(
+              /^\/api\/v1\/trade-plans\/assets\/([^/]+)\/daily-close$/,
+            )?.[1];
+            const handler = id ? history : routes.get(path);
             if (!handler) return next();
             try {
               const url = "http://" + req.headers.host;
@@ -59,10 +69,14 @@ export default defineConfig(({ mode }) => {
 
               const response = await handler({
                 request,
+                params: id ? { assetId: decodeURIComponent(id) } : {},
                 env: {
                   GOOGLE_CLIENT_ID,
+                  VAPID_PUBLIC_KEY,
                   DB:
-                    handler === portfolio
+                    handler === portfolio ||
+                    handler === history ||
+                    handler === push
                       ? (await (proxy ??= getPlatformProxy())).env.DB
                       : undefined,
                 },

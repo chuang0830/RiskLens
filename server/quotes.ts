@@ -1,7 +1,7 @@
 import snapshot from "./catalog-snapshot.json";
 import type { AssetMarket } from "../shared/asset-catalog";
 
-const otc = new Set(
+export const otc = new Set(
   snapshot.TW.filter((row) => row[2] === "TPEx").map((row) => row[0]),
 );
 async function json(url: string) {

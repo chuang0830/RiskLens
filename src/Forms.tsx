@@ -347,8 +347,8 @@ function AssetDraft({
         <h2>{tr("觸及點位時通知我", "Price alerts")}</h2>
         <small>
           {tr(
-            "填入有效的停損或停利點位後，才能開啟該項通知。此為本機預覽，不會發送推播。",
-            "Enter a valid price to enable each alert. Push notifications are not active yet.",
+            "填入有效的停損或停利點位後，才能開啟該項通知。觸發後將自動關閉該項通知。",
+            "Enter a valid price to enable each alert. Each alert switches off after it triggers.",
           )}
         </small>
         {sides.map((t) => (

@@ -1,3 +1,5 @@
+import { account } from "./auth";
+import { connectPush, disconnectPush, pushApi } from "./push";
 import { finishSetup } from "./storage";
 import { useState, useEffect } from "react";
 import { Bell } from "lucide-react";
@@ -14,49 +16,21 @@ export function PushGuide({
   en: boolean;
   setup?: boolean;
 }) {
-  return setup ? <Preview en={en} /> : <Permission en={en} />;
-}
-function Preview({ en }: { en: boolean }) {
-  const [preview, setPreview] = useState(false);
-  const t = (zh: string, english: string) => (en ? english : zh);
   return (
-    <div className="push-guide">
-      <h2>
-        <Bell size={17} />
-        {t("手機推播", "Mobile push")}
-      </h2>
-      <p>
-        {t(
-          "開啟後，即使沒開著 RiskLens，也能收到停損、停利與持倉新聞通知。",
-          "Get price alerts and portfolio news even when RiskLens is closed.",
-        )}
-      </p>
-      {!preview ? (
-        <button className="primary" onClick={() => setPreview(true)}>
-          {t("開啟手機推播", "Enable mobile push")}
-        </button>
-      ) : (
-        <div className="push-example" role="status">
-          <b>{t("通知權限提示範例", "Sample permission prompt")}</b>
-          <p>
-            {t(
-              "系統詢問是否允許 RiskLens 傳送通知時，請選擇「允許」。本次體驗不會變更手機權限或傳送推播。",
-              "Choose Allow when asked if RiskLens can send notifications. This preview does not change permissions or send notifications.",
-            )}
-          </p>
-        </div>
+    <>
+      <Permission en={en} />
+      {setup && (
+        <a
+          href="?portfolio"
+          onClick={(e) => {
+            e.preventDefault();
+            void finishSetup();
+          }}
+        >
+          {en ? "Continue to portfolio" : "進入持倉首頁"}
+        </a>
       )}
-
-      <a
-        href="?portfolio"
-        onClick={(e) => {
-          e.preventDefault();
-          void finishSetup();
-        }}
-      >
-        {preview ? t("開始使用", "Get started") : t("稍後再說", "Maybe later")}
-      </a>
-    </div>
+    </>
   );
 }
 function status():
@@ -76,6 +50,35 @@ function status():
   return Notification.permission;
 }
 function Permission({ en }: { en: boolean }) {
+  const [key, setKey] = useState<string | null>();
+  const [connected, connect] = useState(false);
+  useEffect(() => {
+    if (!account) return;
+    let active = true;
+    pushApi()
+      .then(async ({ publicKey }) => {
+        if (!active) return;
+        setKey(publicKey);
+        if (publicKey && status() === "granted" && "PushManager" in window) {
+          const registration = await navigator.serviceWorker.getRegistration();
+          const existing = await registration?.pushManager.getSubscription();
+          if (
+            existing &&
+            active &&
+            localStorage.getItem("risklens.pushOwner") === account?.id
+          ) {
+            const ok = await connectPush(publicKey, false);
+            if (active) connect(ok);
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setKey(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [state, setState] = useState(status);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
@@ -92,12 +95,26 @@ function Permission({ en }: { en: boolean }) {
   async function request() {
     const current = status();
     setState(current);
-    if (current !== "default" || busy) return;
+    if (busy || !["default", "granted"].includes(current)) return;
     setBusy(true);
     try {
-      const result = await Notification.requestPermission();
+      if (connected && account && current === "granted") {
+        await disconnectPush();
+        connect(false);
+        setRetry(false);
+        return;
+      }
+      const result =
+        current === "granted"
+          ? "granted"
+          : await Notification.requestPermission();
       setState(result);
       setRetry(result === "default");
+      if (account && result === "granted" && key) {
+        await connectPush(key, true);
+        localStorage.setItem("risklens.pushOwner", account.id);
+        connect(true);
+      }
     } catch {
       setState(status());
       setRetry(true);
@@ -105,6 +122,8 @@ function Permission({ en }: { en: boolean }) {
       setBusy(false);
     }
   }
+  const unsupported =
+    account && !("PushManager" in window || state === "install");
   const message = {
     insecure: t(
       "此區網預覽網址使用 HTTP，無法要求通知權限。請改用 HTTPS 網址，再回到這裡允許推播。",
@@ -147,28 +166,60 @@ function Permission({ en }: { en: boolean }) {
         <Bell size={17} />
         {t("手機推播", "Mobile push")}
       </h2>
-      <p role="status">{message[state]}</p>
-      {state !== "granted" && (
+      <p role="status">
+        {!account ||
+        ["install", "insecure", "unsupported", "denied"].includes(state)
+          ? message[state]
+          : unsupported
+            ? t("此瀏覽器不支援手機推播。", "Web Push is unsupported.")
+            : key === undefined
+              ? t("檢查推播設定中…", "Checking push settings…")
+              : !key
+                ? t(
+                    "推播服務暫時無法使用，可先在通知中心查看紀錄。",
+                    "Push unavailable. Check the notification center.",
+                  )
+                : retry
+                  ? t(
+                      "設定未完成，請再試一次。",
+                      "Setup incomplete. Try again.",
+                    )
+                  : connected && state === "granted"
+                    ? t("此裝置已開啟推播。", "Push enabled on this device.")
+                    : state === "granted"
+                      ? t(
+                          "通知權限已允許，請啟用此裝置的推播。",
+                          "Permission granted. Enable push for this device.",
+                        )
+                      : message[state]}
+      </p>
+      {(!!account || state !== "granted") && (
         <button
           className="primary"
           disabled={
-            busy || ["insecure", "install", "unsupported"].includes(state)
+            busy ||
+            !!(account && (!key || unsupported)) ||
+            ["insecure", "install", "unsupported"].includes(state)
           }
           onClick={request}
         >
           {busy
             ? t("等待允許…", "Waiting…")
-            : state === "denied"
-              ? t("重新檢查權限", "Check permission again")
-              : t("允許推播", "Allow notifications")}
+            : connected && state === "granted"
+              ? t("關閉此裝置推播", "Disable push on this device")
+              : state === "denied"
+                ? t("重新檢查權限", "Check permission again")
+                : t("允許推播", "Allow notifications")}
         </button>
       )}
-      <small>
-        {t(
-          "目前僅設定通知權限，預覽版不會發送手機推播。",
-          "Permission only. This preview does not deliver push notifications.",
-        )}
-      </small>
+      {!account && (
+        <small>
+          {t(
+            "目前僅設定通知權限，預覽版不會發送手機推播。",
+            "Permission only. This preview does not deliver push notifications.",
+          )}
+        </small>
+      )}
     </div>
   );
 }

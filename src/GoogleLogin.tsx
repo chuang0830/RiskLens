@@ -38,7 +38,11 @@ export function GoogleLogin({ en }: { en: boolean }) {
           try {
             await auth("POST", credential);
             if (!(await auth())) return fail();
-            location.replace("?setup");
+            location.replace(
+              new URLSearchParams(location.search).has("inbox")
+                ? "?inbox"
+                : "?setup",
+            );
           } catch {
             fail();
           }

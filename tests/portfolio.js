@@ -1,3 +1,5 @@
+import Decimal from "decimal.js";
+import { portfolioValuation } from "../src/portfolio-valuation.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { localDatabase } from "./local-db.js";
@@ -15,7 +17,24 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   t.mock.method(globalThis, "fetch", async (url, ...args) =>
     String(url).includes("googleapis.com/oauth2/v3/certs")
       ? Response.json({ keys: [jwk] })
-      : realFetch(url, ...args),
+      : String(url).includes("finance.yahoo.com/v8/finance/chart/ABC?")
+        ? Response.json({
+            chart: {
+              result: [
+                {
+                  meta: {
+                    symbol: "ABC",
+                    currency: "USD",
+                    instrumentType: "EQUITY",
+                    exchangeTimezoneName: "America/New_York",
+                  },
+                  timestamp: [Math.floor(Date.now() / 1000) - 172800],
+                  indicators: { quote: [{ close: [42] }] },
+                },
+              ],
+            },
+          })
+        : realFetch(url, ...args),
   );
   const origin = "http://localhost:5186";
   async function sign(id) {
@@ -89,6 +108,21 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   const save = (revision, status) =>
     call(a, "a", { kind: "save", asset, revision }, status);
   await save(1);
+  const { onRequest: history } =
+    await import("../functions/api/v1/trade-plans/assets/[assetId]/daily-close.js");
+  const getHistory = (cookie, id) =>
+    history({
+      env,
+      params: { assetId: "US:US:ABC" },
+      request: new Request(
+        origin + "/api/v1/trade-plans/assets/US:US:ABC/daily-close",
+        { headers: { cookie, "X-RiskLens-Account": id } },
+      ),
+    });
+  assert.equal((await getHistory("", "a")).status, 401);
+  assert.equal((await getHistory(a, "b")).status, 409);
+  assert.equal((await (await getHistory(a, "a")).json()).data[0].price, "42");
+  assert.equal((await getHistory(b, "b")).status, 404);
   const state = await call(await sign("a"), "a");
   assert.deepEqual(state.prefs, prefs);
   assert.ok(state.completed);
@@ -114,10 +148,85 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   asset.entries.pop();
   await save(3);
   assert.equal(+(await position()).quantity, 3);
+  asset.rules.停利.on = true;
   await call(b, "b", { kind: "save", asset, revision: 0 });
   await call(a, "a", { kind: "remove", asset, revision: 4 });
   assert.deepEqual((await read()).holdings, []);
   assert.equal((await call(b, "b")).holdings.length, 1);
+  const { onRequest: push } = await import("../functions/api/v1/push.js");
+  const { monitor } = await import("../server/monitor.js");
+  const { createECDH, randomBytes } = await import("node:crypto");
+  const keys = createECDH("prime256v1");
+  env.VAPID_PUBLIC_KEY = keys.generateKeys("base64url");
+  env.VAPID_PRIVATE_KEY = keys.getPrivateKey("base64url");
+  env.VAPID_SUBJECT = "mailto:alerts@example.com";
+  const sub = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/test-only",
+    keys: {
+      p256dh: keys.generateKeys("base64url"),
+      auth: randomBytes(16).toString("base64url"),
+    },
+  };
+  const api = (cookie, id, method = "GET", body) =>
+    push({
+      env,
+      request: new Request(origin + "/api/v1/push", {
+        method,
+        headers: {
+          origin,
+          cookie,
+          "X-RiskLens": "1",
+          "X-RiskLens-Account": id,
+        },
+        body: JSON.stringify(body),
+      }),
+    });
+  assert.equal((await api(a, "b", "PUT", sub)).status, 409);
+  assert.equal(
+    (
+      await api(b, "b", "PUT", {
+        ...sub,
+        endpoint: "https://example.com/invalid",
+      })
+    ).status,
+    400,
+  );
+  assert.equal((await api(b, "b", "PUT", sub)).status, 200);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url !== sub.endpoint) throw Error("Unexpected request");
+    calls.push(options);
+    return new Response(null, { status: 201 });
+  });
+  const time = new Date();
+  time.setUTCHours(15, 0, 0, 0);
+  time.setUTCDate(time.getUTCDate() + 1);
+  const { shouldCheckMarket } = await import("../server/market-window.ts");
+  while (!shouldCheckMarket("US", time.getTime()))
+    time.setUTCDate(time.getUTCDate() + 1);
+  const tick = time.getTime();
+  const run = (price, at = tick) =>
+    monitor(env, tick, async () => [{ low: price, high: price, time: at }]);
+  await run(1, tick - 301000);
+  assert.equal(calls.length, 0);
+  await Promise.all([run(1), run(1)]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers["content-encoding"], "aes128gcm");
+  assert.match(calls[0].headers.authorization, /^vapid /);
+  assert.equal(calls[0].body.byteLength, 4096);
+  const after = await call(b, "b");
+  assert.equal(after.holdings[0].rules.停損.triggered, true);
+  assert.equal(after.revision, 2);
+  assert.equal(after.holdings[0].rules.停利.on, true);
+  assert.equal((await (await api(b, "b")).json()).events[0].side, "stop");
+  assert.deepEqual((await (await api(a, "a")).json()).events, []);
+  await run(1000);
+  await run(1000);
+  assert.equal(calls.length, 2);
+  const final = await call(b, "b");
+  assert.equal(final.holdings[0].rules.停利.triggered, true);
+  assert.equal(final.holdings[0].rules.停損.triggered, true);
+  assert.equal((await api(b, "b", "DELETE", sub)).status, 200);
 });
 
 test("catalog uses snapshots only for unavailable venues", async (t) => {
@@ -234,4 +343,209 @@ test("quote requests use Workers-compatible redirects and reject 3xx", async (t)
   assert.equal(mock.mock.callCount(), 3);
   for (const call of mock.mock.calls)
     assert.equal(call.arguments[1].redirect, "manual");
+});
+
+test("uses current holdings and fixed exchange rates with the last observed close on non-trading days", () => {
+  const { points, latest } = portfolioValuation([
+    {
+      id: "stock",
+      quantity: new Decimal(2),
+      rate: new Decimal("32.5"),
+      closes: [
+        { date: "2026-12-10", price: "100" },
+        { date: "2026-12-14", price: "110" },
+      ],
+    },
+    {
+      id: "crypto",
+      quantity: new Decimal("0.5"),
+      rate: new Decimal("32.4"),
+      closes: [
+        { date: "2026-12-11", price: "200" },
+        { date: "2026-12-12", price: "180" },
+      ],
+    },
+  ]);
+  assert.deepEqual(points, [
+    { date: "2026-12-11", value: "9740" },
+    { date: "2026-12-12", value: "9416" },
+    { date: "2026-12-14", value: "10066" },
+  ]);
+  assert.equal(latest.get("stock")?.toFixed(), "7150");
+  assert.equal(latest.get("crypto")?.toFixed(), "2916");
+});
+
+test("omits the entire valuation when a holding has no historical prices", () => {
+  const result = portfolioValuation([
+    {
+      id: "unavailable",
+      quantity: new Decimal(2),
+      rate: new Decimal(1),
+      closes: [],
+    },
+  ]);
+  assert.deepEqual(result.points, []);
+  assert.equal(result.latest.size, 0);
+});
+
+test("market hours use local session time and a continuous crypto schedule", async () => {
+  const { shouldCheckMarket } = await import("../server/market-window.ts");
+  const check = (m, iso) => shouldCheckMarket(m, Date.parse(iso));
+  assert.equal(check("US", "2026-12-14T14:30Z"), true);
+  assert.equal(check("US", "2026-12-14T13:30Z"), false);
+  assert.equal(check("US", "2026-07-13T13:30Z"), true);
+  assert.equal(check("TW", "2026-12-14T01:05Z"), true);
+  assert.equal(check("TW", "2026-12-14T05:35Z"), false);
+  assert.equal(check("TW", "2026-12-13T01:00Z"), false);
+  assert.equal(check("CRYPTO", "2026-12-13T01:15Z"), true);
+  assert.equal(check("CRYPTO", "2026-12-13T01:10Z"), false);
+});
+
+test("scheduled closures and early closes preserve the final check", async () => {
+  const { shouldCheckMarket } = await import("../server/market-window.ts");
+  const check = (m, iso) => shouldCheckMarket(m, Date.parse(iso));
+  assert.equal(check("TW", "2026-02-11T01:05Z"), true);
+  assert.equal(check("TW", "2026-02-12T01:05Z"), false);
+  assert.equal(check("TW", "2026-02-23T01:05Z"), true);
+  assert.equal(check("TW", "2027-02-10T01:05Z"), false);
+  assert.equal(check("US", "2026-07-03T15:00Z"), false);
+  assert.equal(check("CRYPTO", "2026-07-03T15:00Z"), true);
+  assert.equal(check("US", "2026-11-27T18:00Z"), true);
+  assert.equal(check("US", "2026-11-27T18:05Z"), false);
+  assert.equal(check("US", "2028-07-03T17:00Z"), true);
+  assert.equal(check("US", "2028-07-03T17:05Z"), false);
+});
+
+test("shared interval ignores pre-arm extremes separately for each account and side", async (t) => {
+  const { ownerId, savePortfolio, loadPortfolio } =
+    await import("../server/portfolio.js");
+  const { monitor } = await import("../server/monitor.js");
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const db = proxy.env.DB;
+  const user = await ownerId(db, "early"),
+    other = await ownerId(db, "late");
+  const asset = {
+    m: 2,
+    id: "BTC",
+    price: "100",
+    risk: "",
+    ratio: "3",
+    rules: {
+      停損: { price: "95", on: true },
+      停利: { price: "105", on: true },
+    },
+    entries: [{ side: "初始", date: "", price: "100", quantity: "1" }],
+  };
+  const save = (id, revision) =>
+    savePortfolio(db, id, { kind: "save", asset, revision });
+  await save(user, 0);
+  await save(other, 0);
+  const end = Math.ceil(Date.now() / 900000) * 900000;
+  await db
+    .prepare("UPDATE asset_alert_settings SET stop_since=?,target_since=?")
+    .bind(end - 900000, end - 900000)
+    .run();
+  await db
+    .prepare(
+      "UPDATE asset_alert_settings SET stop_since=?,target_since=? WHERE user_id=?",
+    )
+    .bind(end - 210000, end - 210000, other)
+    .run();
+  let reads = 0;
+  const read = async () => {
+    reads++;
+    return [
+      { time: end - 901000, low: 1, high: 200 },
+      { time: end - 840000, low: 94, high: 108 },
+      { time: end - 240000, low: 93, high: 109 },
+      { time: end - 120000, low: 99, high: 105 },
+      { time: end - 60000, low: 100, high: 103 },
+    ];
+  };
+  await monitor({ DB: db }, end, read);
+  assert.equal(reads, 1);
+  const events = (
+    await db
+      .prepare("SELECT user_id,side,observed_price FROM asset_alert_events")
+      .all()
+  ).results;
+  assert.equal(events.length, 3);
+  assert.equal(events.find((r) => r.user_id === other).observed_price, "105");
+  const state = await loadPortfolio(db, other);
+  assert.equal(state.holdings[0].rules.停損.on, true);
+  assert.equal(state.holdings[0].rules.停利.triggered, true);
+  asset.rules.停利.price = "120";
+  await save(other, state.revision);
+  const row = await db
+    .prepare(
+      "SELECT stop_since,target_since FROM asset_alert_settings WHERE user_id=?",
+    )
+    .bind(other)
+    .first();
+  assert.equal(row.stop_since, end - 210000);
+  assert.equal(row.target_since > 0, true);
+});
+
+test("Alpaca returns later qualifying trades even after an earlier extreme", async (t) => {
+  const { createWindowReader, extreme } =
+    await import("../server/market-window.ts");
+  const end = Date.parse("2026-12-14T15:00:00Z");
+  const calls = t.mock.method(globalThis, "fetch", async (url) =>
+    url.includes("/calendar")
+      ? Response.json([{ date: "2026-12-14", open: "09:30", close: "16:00" }])
+      : Response.json({
+          symbol: "ABC",
+          trades: [
+            { p: 110, t: "2026-12-14T14:56:00Z" },
+            { p: 106, t: "2026-12-14T14:59:05Z" },
+            { p: 100, t: "2026-12-14T14:59:50Z" },
+          ],
+        }),
+  );
+  const read = createWindowReader({
+    ALPACA_KEY_ID: "test",
+    ALPACA_SECRET_KEY: "test",
+  });
+  const samples = await read(
+    { symbol: "ABC", market: "US", currency: "USD" },
+    end,
+  );
+  assert.equal(extreme(samples, "US", end, end - 300000, "target").price, 110);
+  assert.equal(extreme(samples, "US", end, end - 58000, "target").price, 106);
+  assert.equal(calls.mock.callCount(), 2);
+});
+
+test("TW closing print tolerance does not include the next minute candle", async (t) => {
+  const { createWindowReader, extreme } =
+    await import("../server/market-window.ts");
+  const end = Date.parse("2026-12-17T05:30Z");
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      chart: {
+        result: [
+          {
+            meta: {
+              symbol: "2330.TW",
+              currency: "TWD",
+              instrumentType: "EQUITY",
+              exchangeTimezoneName: "Asia/Taipei",
+              dataGranularity: "1m",
+              regularMarketTime: end / 1000 + 4,
+              regularMarketPrice: 102,
+              currentTradingPeriod: { regular: { end: end / 1000 } },
+            },
+            timestamp: [end / 1000 - 60, end / 1000],
+            indicators: { quote: [{ low: [98, 1], high: [101, 999] }] },
+          },
+        ],
+      },
+    }),
+  );
+  const samples = await createWindowReader({})(
+    { market: "TW", symbol: "2330", currency: "TWD" },
+    end,
+  );
+  assert.equal(extreme(samples, "TW", end, 0, "target").price, 102);
+  assert.equal(extreme(samples, "TW", end, 0, "stop").price, 98);
 });
