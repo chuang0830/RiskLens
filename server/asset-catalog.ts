@@ -1,3 +1,4 @@
+import snapshot from "./catalog-snapshot.json";
 import {
   assetCatalog,
   type AssetMarket,
@@ -144,6 +145,23 @@ export async function readAssetCatalog(
             ? alias
             : undefined,
       });
+    }
+  }
+  if (partial && market !== "US") {
+    // Only restore missing feeds so delisted symbols cannot override a live directory.
+    const liveVenues = new Set(
+      [...assets.values()].map((asset) => asset.venue),
+    );
+    for (const [symbol, name, venue] of snapshot[market]) {
+      if (!liveVenues.has(venue) && !assets.has(symbol)) {
+        const alias = aliases[symbol];
+        assets.set(symbol, {
+          symbol,
+          name,
+          venue,
+          alias: alias !== name ? alias : undefined,
+        });
+      }
     }
   }
   if (partial) {

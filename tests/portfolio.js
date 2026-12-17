@@ -137,3 +137,30 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.deepEqual((await read()).holdings, []);
   assert.equal((await call(b, "b")).holdings.length, 1);
 });
+
+test("catalog uses snapshots only for unavailable venues", async (t) => {
+  const { readAssetCatalog } = await import("../server/asset-catalog.ts");
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("openapi.twse.com.tw"))
+      return Response.json([{ Code: "2330", Name: "即時名稱" }]);
+    return new Response(null, { status: 503 });
+  });
+  const tw = await readAssetCatalog("TW");
+  assert.equal(tw.partial, true);
+  assert.deepEqual(
+    tw.assets
+      .filter((a) => a.venue === "TWSE" && a.symbol === "2330")
+      .map((a) => a.name),
+    ["即時名稱"],
+  );
+  assert.ok(tw.assets.some((a) => a.symbol === "6488" && a.venue === "TPEx"));
+  assert.ok(!tw.assets.some((a) => a.symbol === "0051"));
+  const crypto = await readAssetCatalog("CRYPTO");
+  assert.equal(crypto.partial, true);
+  assert.ok(crypto.assets.some((a) => a.symbol === "LTC"));
+  assert.equal(
+    crypto.assets.find((a) => a.symbol === "BTC").name,
+    "Bitcoin 比特幣",
+  );
+  assert.ok(crypto.assets.every((a) => a.venue === "CRYPTO"));
+});

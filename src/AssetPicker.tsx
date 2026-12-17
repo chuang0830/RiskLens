@@ -133,8 +133,8 @@ export function AssetPicker({
       : "搜尋中…"
     : ready.partial
       ? en
-        ? "Some results may be unavailable."
-        : "部分市場資料暫時無法載入。"
+        ? "Some results may be outdated or missing."
+        : "部分資料可能有延遲或缺漏。"
       : !matches.length
         ? en
           ? "No new matches. You can enter a symbol manually."

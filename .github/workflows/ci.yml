@@ -24,6 +24,7 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run test:db
+      - run: npx tsx scripts/refresh-catalog.js
       - run: npx wrangler pages functions build --outfile=/tmp/risklens-worker.js
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
