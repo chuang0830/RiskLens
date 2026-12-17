@@ -1,30 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { getPlatformProxy } from "wrangler";
+import { localDatabase } from "./local-db.js";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { onRequest as auth } from "../functions/api/auth.js";
 import { onRequest } from "../functions/api/v1/portfolio.js";
 
 test("Google sessions, D1 owner isolation, version conflicts and v1 ledger replay", async (t) => {
-  const path = mkdtempSync(join(tmpdir(), "risklens-d1-"));
-  execFileSync(
-    "node_modules/.bin/wrangler",
-    [
-      "d1",
-      "migrations",
-      "apply",
-      "risklens-app",
-      "--local",
-      "--persist-to",
-      path,
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  const proxy = await getPlatformProxy({ persist: { path: join(path, "v3") } });
+  const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const env = { GOOGLE_CLIENT_ID: "test", DB: proxy.env.DB };
   const { privateKey, publicKey } = await generateKeyPair("RS256");

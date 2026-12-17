@@ -8,7 +8,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "test:e2e": "playwright test",
+    "test:e2e": "sh scripts/with-node.sh playwright test",
     "db:local": "sh scripts/with-node.sh wrangler d1 migrations apply risklens-app --local",
     "test:db": "sh scripts/with-node.sh tsx --test tests/portfolio.js"
   },

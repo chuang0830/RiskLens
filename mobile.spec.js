@@ -721,3 +721,73 @@ test("changing market discards only the new holding draft", async ({
   await toggle("風險報酬管理").click();
   await expect(d.getByLabel("風險百分比")).toHaveValue("5");
 });
+
+test("signed-in settings and positions persist in isolated local D1", async ({
+  page: p,
+}) => {
+  const { localDatabase } = await import("./tests/local-db.js");
+  const { ownerId, loadPortfolio, savePortfolio } =
+    await import("./server/portfolio.js");
+  const proxy = await localDatabase();
+  try {
+    const db = proxy.env.DB;
+    const account = {
+      id: "mobile-test",
+      email: "mobile@example.com",
+      expires: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const user = await ownerId(db, account.id);
+    await p.route("**/api/auth", (route) => route.fulfill({ json: account }));
+    await p.route("**/asset-catalog?market=*", (route) =>
+      route.fulfill({ json: { data: { assets: [], partial: true } } }),
+    );
+    await p.route("**/api/v1/portfolio", async (route) => {
+      const req = route.request();
+      expect(req.headers()["x-risklens-account"]).toBe(account.id);
+      const json =
+        req.method() === "PUT"
+          ? await savePortfolio(db, user, req.postDataJSON())
+          : await loadPortfolio(db, user);
+      await route.fulfill({ json });
+    });
+    p.setDefaultTimeout(5000);
+    await p.setViewportSize({ width: 390, height: 844 });
+    const click = (name) =>
+      p.getByRole("button", { name, exact: true }).click();
+    await p.goto("http://127.0.0.1:5186/?portfolio");
+    await click("下一步");
+    await p.getByText("稍後再說", { exact: true }).click();
+    await click("設定");
+    await p.getByLabel("外觀").selectOption("light");
+    await p.getByLabel("Risk %").fill("7");
+    await click("儲存預設值");
+    await click("返回");
+    await click("新增第一筆持倉");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("代號").fill("NVDA");
+    await d.getByLabel("數量").fill("2");
+    await d.getByLabel("平均成本").fill("100");
+    await d.getByRole("switch", { name: "風險報酬管理" }).click();
+    await expect(d.getByLabel("停損點")).toHaveValue("93");
+    await d.getByRole("switch", { name: "停損通知" }).click();
+    const saved = p.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.request().postDataJSON().kind === "save",
+    );
+    await d.getByRole("button", { name: "儲存", exact: true }).click();
+    await (await saved).finished();
+    await p.evaluate(() => localStorage.clear());
+    await p.reload();
+    await expect(p.locator("html")).toHaveAttribute("data-theme", "light");
+    const card = p.locator(".holding").filter({ hasText: "NVDA" });
+    await expect(card.getByRole("switch", { name: /停損/ })).toBeChecked();
+    await card.getByText("編輯", { exact: true }).first().click();
+    await expect(d.getByLabel("數量")).toHaveValue("2");
+    await expect(d.getByLabel("平均成本")).toHaveValue("100");
+    await expect(d.getByLabel("風險百分比")).toHaveValue("7");
+    await expect(d.getByLabel("停損點")).toHaveValue("93");
+  } finally {
+    await proxy.dispose();
+  }
+});
