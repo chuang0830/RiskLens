@@ -1076,13 +1076,16 @@ test("signed-in push retries failed registration and disconnects this device", a
 test("version check defers updates while editing and reloads only on request", async ({
   page: p,
 }) => {
-  let version = "2.0.dev";
+  let { version } = await (
+    await p.request.get("http://127.0.0.1:5186/version.json")
+  ).json();
   await p.route("**/version.json", (r) => r.fulfill({ json: { version } }));
   await p.goto("http://127.0.0.1:5186/?demo");
   const click = (name) => p.getByRole("button", { name, exact: true }).click();
   await click("新增持倉");
   await p.getByLabel("代號").fill("VOO");
-  version = "2.0.999";
+  await expect(p.locator(".update-prompt")).toHaveCount(0);
+  version = "999.0.0";
   const resume = () =>
     p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const checked = p.waitForResponse("**/version.json");

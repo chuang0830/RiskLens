@@ -1,3 +1,4 @@
+import { version } from "./package.json";
 import { testPush } from "./server/push.js";
 import { onRequest as push } from "./functions/api/v1/push.js";
 import { onRequest as history } from "./functions/api/v1/trade-plans/assets/[assetId]/daily-close.js";
@@ -9,11 +10,6 @@ import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catal
 import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
-  const version = process.env.GITHUB_RUN_NUMBER
-    ? "2.0." + process.env.GITHUB_RUN_NUMBER
-    : mode === "development"
-      ? "2.0.dev"
-      : "2.0." + Date.now();
   const vapid = loadEnv(mode, process.cwd(), "VAPID_");
   const { VAPID_PUBLIC_KEY } = vapid;
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
