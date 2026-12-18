@@ -23,31 +23,46 @@ export function validEndpoint(endpoint) {
     return false;
   }
 }
-export async function deliver(env, user, id, side, en) {
+export function notificationBody(side, en, details) {
+  if (side === "test")
+    return en
+      ? "Test notification from RiskLens"
+      : "這是 RiskLens 的測試通知。";
+  const { symbol, currency, level, observed } = details;
+  const money = (value) =>
+    (currency === "TWD" ? "NT$" : currency === "USD" ? "US$" : currency + " ") +
+    value;
+  const stop = side === "stop";
+  return en
+    ? symbol +
+        " " +
+        (stop ? "stop-loss" : "take-profit") +
+        " triggered at " +
+        money(observed) +
+        " · Set price " +
+        money(level)
+    : symbol +
+        " " +
+        (stop ? "停損" : "停利") +
+        "已觸發｜觸發價 " +
+        money(observed) +
+        "，設定價 " +
+        money(level);
+}
+export async function deliver(env, user, id, side, en, details) {
   const { results } = await env.DB.prepare(
     "SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=?",
   )
     .bind(user)
     .all();
-  return send(env, user, id, side, en, results);
+  return send(env, user, id, side, en, results, details);
 }
-async function send(env, user, id, side, en, results) {
+async function send(env, user, id, side, en, results, details) {
   let status = "rejected";
   for (const { endpoint, p256dh, auth } of results) {
     if (!validEndpoint(endpoint)) continue;
     try {
-      const body =
-        side === "test"
-          ? en
-            ? "Test notification from RiskLens"
-            : "這是 RiskLens 的測試通知。"
-          : side === "stop"
-            ? en
-              ? "Stop-loss alert triggered"
-              : "停損通知已觸發"
-            : en
-              ? "Take-profit alert triggered"
-              : "停利通知已觸發";
+      const body = notificationBody(side, en, details);
       const payload = await buildPushPayload(
         { data: JSON.stringify({ body, id }), options: { ttl: 900 } },
         { endpoint, keys: { p256dh, auth }, expirationTime: null },

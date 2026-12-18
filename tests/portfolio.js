@@ -58,8 +58,26 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
       env,
     });
     assert.equal(login.status, 200);
+    assert.match(
+      login.headers.get("set-cookie"),
+      /^risklens_local=[a-f0-9]{64};.*HttpOnly.*Max-Age=2592000/,
+    );
     return login.headers.get("set-cookie").split(";")[0];
   }
+  const temp = await sign("temp");
+  const inspect = (method = "GET") =>
+    auth({
+      env,
+      request: new Request(origin + "/api/auth", {
+        method,
+        headers: { origin, cookie: temp, "X-RiskLens": "1" },
+      }),
+    });
+  assert.ok(
+    (await (await inspect()).json()).expires > Date.now() / 1000 + 29 * 86400,
+  );
+  await inspect("DELETE");
+  assert.equal(await (await inspect()).json(), null);
   const a = await sign("a"),
     b = await sign("b");
   async function call(cookie, id, body, status = 200) {
@@ -565,4 +583,26 @@ test("TW closing print tolerance does not include the next minute candle", async
   );
   assert.equal(extreme(samples, "TW", end, 0, "target").price, 102);
   assert.equal(extreme(samples, "TW", end, 0, "stop").price, 98);
+});
+
+test("push includes symbol, observed price and threshold without holdings", async () => {
+  const { notificationBody } = await import("../server/push.js");
+  assert.equal(
+    notificationBody("stop", false, {
+      symbol: "VOO",
+      currency: "USD",
+      level: "500",
+      observed: 499.25,
+    }),
+    "VOO 停損已觸發｜觸發價 US$499.25，設定價 US$500",
+  );
+  assert.equal(
+    notificationBody("target", true, {
+      symbol: "0050",
+      currency: "TWD",
+      level: "85",
+      observed: 86,
+    }),
+    "0050 take-profit triggered at NT$86 · Set price NT$85",
+  );
 });

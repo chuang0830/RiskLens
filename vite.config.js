@@ -9,6 +9,11 @@ import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catal
 import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
 export default defineConfig(({ mode }) => {
+  const version = process.env.GITHUB_RUN_NUMBER
+    ? "2.0." + process.env.GITHUB_RUN_NUMBER
+    : mode === "development"
+      ? "2.0.dev"
+      : "2.0." + Date.now();
   const vapid = loadEnv(mode, process.cwd(), "VAPID_");
   const { VAPID_PUBLIC_KEY } = vapid;
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
@@ -23,12 +28,32 @@ export default defineConfig(({ mode }) => {
   }
   return {
     define: {
+      "import.meta.env.APP_VERSION": JSON.stringify(version),
       "import.meta.env.GOOGLE_CLIENT_ID": JSON.stringify(GOOGLE_CLIENT_ID),
     },
     plugins: [
       {
+        name: "risklens-version",
+        apply: "build",
+        generateBundle() {
+          this.emitFile({
+            type: "asset",
+            fileName: "version.json",
+            source: JSON.stringify({ version }),
+          });
+        },
+      },
+      {
         name: "local-google-auth",
         configureServer(server) {
+          server.middlewares.use("/version.json", (_req, res) =>
+            res
+              .writeHead(200, {
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+              })
+              .end(JSON.stringify({ version })),
+          );
           const routes = new Map([
             ["/api/auth", onRequest],
             ["/api/v1/push", push],
@@ -85,6 +110,7 @@ export default defineConfig(({ mode }) => {
                         }
                       : undefined,
                   DB:
+                    handler === onRequest ||
                     handler === portfolio ||
                     handler === history ||
                     handler === push

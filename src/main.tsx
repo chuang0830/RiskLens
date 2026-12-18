@@ -1,3 +1,4 @@
+import { UpdatePrompt } from "./UpdatePrompt";
 import { HistoryChart } from "./HistoryChart";
 import { useQuotes, assetKey } from "./quotes";
 import { useRates } from "./rates";
@@ -326,6 +327,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
     );
   return (
     <main>
+      <UpdatePrompt en={en} editing={!!action} />
       <header>
         <button
           className="circle"
@@ -809,14 +811,24 @@ async function entry() {
   if (params.has("install")) return <Install />;
   const user = await auth().catch(() => null);
   if (user) {
-    window.addEventListener("pageshow", (e) => {
-      if (e.persisted) location.reload();
+    // Browser timers overflow at about 24.8 days. Recheck in daily increments.
+    let timer: number;
+    const checkExpiry = () => {
+      clearTimeout(timer);
+      const remaining = user.expires * 1000 - Date.now();
+      if (remaining <= 0)
+        location.replace(params.has("inbox") ? "?welcome&inbox" : "?welcome");
+      else
+        timer = window.setTimeout(checkExpiry, Math.min(remaining, 86400000));
+    };
+    window.addEventListener("pageshow", async (event) => {
+      checkExpiry();
+      if (!event.persisted) return;
+      const restoredUser = await auth().catch(() => null);
+      if (restoredUser?.id !== user.id) location.reload();
     });
-    setTimeout(
-      () =>
-        location.replace(params.has("inbox") ? "?welcome&inbox" : "?welcome"),
-      Math.max(0, user.expires * 1000 - Date.now()),
-    );
+    document.addEventListener("visibilitychange", checkExpiry);
+    checkExpiry();
     return (await load()) ? <App fresh /> : <Setup />;
   }
   if (

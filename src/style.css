@@ -1375,3 +1375,33 @@ body:has(.welcome) {
 .alert-confirmation .combined {
   color: var(--dim);
 }
+
+.update-prompt {
+  position: fixed;
+  z-index: 15;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(478px, calc(100% - 32px));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: 0 8px 28px #0004;
+}
+.update-prompt strong {
+  font-size: 18px;
+}
+.update-prompt p {
+  color: var(--dim);
+  margin: 6px 0 18px;
+}
+.update-prompt > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.update-prompt button {
+  margin: 0;
+  min-height: 44px;
+}

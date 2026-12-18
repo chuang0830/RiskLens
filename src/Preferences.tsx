@@ -394,8 +394,10 @@ export function Preferences({
         </button>
       </article>
       <p>
-        RiskLens v2 ·{" "}
-        {t("偏好設定儲存於此瀏覽器", "Preferences saved in this browser")}
+        RiskLens v{import.meta.env.APP_VERSION} ·{" "}
+        {account
+          ? t("登入有效期為 30 天", "Signed in for 30 days")
+          : t("偏好設定儲存於此瀏覽器", "Preferences saved in this browser")}
       </p>
     </main>
   );

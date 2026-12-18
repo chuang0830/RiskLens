@@ -19,6 +19,13 @@ export function PushGuide({
   return (
     <>
       <Permission en={en} />
+      {account && (
+        <small>
+          {en
+            ? "Lock screen previews may show the symbol, trigger price and set price."
+            : "鎖定畫面可能顯示標的代號、觸發價和設定價。"}
+        </small>
+      )}
       {setup && (
         <a
           href="?portfolio"

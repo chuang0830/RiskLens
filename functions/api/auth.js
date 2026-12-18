@@ -2,6 +2,14 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 const keys = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs"),
 );
+const lifetime = 30 * 86400;
+async function hash(value) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
 export async function onRequest({ request: r, env }) {
   const url = new URL(r.url),
     secure = url.protocol === "https:",
@@ -25,19 +33,35 @@ export async function onRequest({ request: r, env }) {
       r.headers.get("X-RiskLens") !== "1")
   )
     return reply(null, 403);
+  const current = r.headers
+    .get("Cookie")
+    ?.split(/; */)
+    .find((c) => c.startsWith(name + "="))
+    ?.slice(name.length + 1);
+  const sessionHash =
+    current && /^[a-f0-9]{64}$/.test(current) ? await hash(current) : null;
+  const now = Math.floor(Date.now() / 1000);
   if (r.method === "DELETE") {
+    if (sessionHash)
+      await env.DB.prepare("DELETE FROM login_sessions WHERE token_hash=?")
+        .bind(sessionHash)
+        .run();
     cookie("", 0);
     return reply(null);
   }
   if (!["GET", "POST"].includes(r.method)) return reply(null, 405);
   const login = r.method === "POST";
-  const token = login
-    ? await r.text()
-    : r.headers
-        .get("Cookie")
-        ?.split(/; */)
-        .find((c) => c.startsWith(name + "="))
-        ?.slice(name.length + 1);
+  if (!login && sessionHash) {
+    const session = await env.DB.prepare(
+      "SELECT subject AS id,email,expires FROM login_sessions WHERE token_hash=? AND expires>?",
+    )
+      .bind(sessionHash, now)
+      .first();
+    if (!session) cookie("", 0);
+    return reply(session);
+  }
+  // Previously issued Google ID cookies remain valid only until their original expiry.
+  const token = login ? await r.text() : current;
   if (!token && !login) return reply(null);
   if (!token || token.length > 3800 || token.split(".").length !== 3)
     return reply(null, 401);
@@ -58,11 +82,32 @@ export async function onRequest({ request: r, env }) {
       (p.azp && p.azp !== clientId)
     )
       return reply(null, 401);
-    const expires = Math.min(p.exp, p.iat + 3600);
-    if (login) cookie(token, expires - Math.floor(Date.now() / 1000));
+    if (!login)
+      return reply({
+        id: p.sub,
+        email: p.email,
+        expires: Math.min(p.exp, p.iat + 3600),
+      });
+    const value = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+      n.toString(16).padStart(2, "0"),
+    ).join("");
+    const expires = now + lifetime;
+    await env.DB.batch([
+      env.DB.prepare(
+        "DELETE FROM login_sessions WHERE expires<=? OR token_hash=?",
+      ).bind(now, sessionHash),
+      env.DB.prepare(
+        "INSERT INTO login_sessions(token_hash,subject,email,expires) VALUES(?,?,?,?)",
+      ).bind(await hash(value), p.sub, p.email, expires),
+    ]);
+    cookie(value, lifetime);
     return reply({ id: p.sub, email: p.email, expires });
   } catch (error) {
-    if (error instanceof TypeError || error.code === "ERR_JWKS_TIMEOUT")
+    if (
+      error.message?.includes("D1_ERROR") ||
+      error instanceof TypeError ||
+      error.code === "ERR_JWKS_TIMEOUT"
+    )
       return reply(null, 503);
     return reply(null, 401);
   }

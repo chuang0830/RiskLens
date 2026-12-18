@@ -45,7 +45,12 @@ async function fire(env, row, side, tick) {
       .bind(row.user_id, id),
   ]);
   if (!claim.results.length) return;
-  const status = await deliver(env, row.user_id, id, side, row.en);
+  const status = await deliver(env, row.user_id, id, side, row.en, {
+    symbol: row.symbol,
+    currency: row.currency,
+    level,
+    observed: tick.price,
+  });
   await db
     .prepare("UPDATE asset_alert_events SET delivery=? WHERE id=?")
     .bind(status, id)
