@@ -82,7 +82,7 @@ export default defineConfig(({ mode }) => {
               const request = new Request(url + req.url, {
                 method: req.method,
                 headers: req.headers,
-                ...(["POST", "PUT"].includes(req.method)
+                ...(["POST", "PUT", "PATCH"].includes(req.method)
                   ? { body: req, duplex: "half" }
                   : {}),
               });

@@ -1,5 +1,6 @@
+import { usePortfolioSync } from "./usePortfolioSync";
 import { UpdatePrompt } from "./UpdatePrompt";
-import { HistoryChart } from "./HistoryChart";
+import { HistoryChart, useCloses } from "./HistoryChart";
 import { useQuotes, assetKey } from "./quotes";
 import { useRates } from "./rates";
 import { load, restored, saveHolding, logout, flushed } from "./storage";
@@ -151,7 +152,7 @@ function Sheet({
 function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
     [panel, open] = useState(fresh && params.has("inbox") ? "通知中心" : ""),
-    [read, mark] = useState(fresh),
+    [eventId, selectEvent] = useState(params.get("inbox")),
     [tests, record] = useState<string[]>([]),
     [updated, refresh] = useState("2026年12月16日 下午5:34");
   const { prefs, patch } = usePreferences();
@@ -166,8 +167,20 @@ function App({ fresh = false }: { fresh?: boolean }) {
     ),
     [action, edit] = useState<Action>(),
     [changed, change] = useState(fresh);
+  const { read, mark, refreshInbox } = usePortfolioSync(
+    fresh,
+    !!action || panel === "設定",
+    (assets, settings) => {
+      setHoldings(assets);
+      if (settings) {
+        if (m && !settings.visible.includes(m)) select(0);
+        patch(settings);
+      }
+    },
+  );
   const { rate, date, loading, reload, attempt } = useRates(fresh);
   const { quotes, pending } = useQuotes(holdings, fresh, attempt);
+  const series = useCloses(holdings, fresh, attempt);
   const check = (asset: Asset) =>
     checkLevels(
       asset,
@@ -298,7 +311,13 @@ function App({ fresh = false }: { fresh?: boolean }) {
         color: colors[i + 1],
       }));
 
-  const close = () => open("");
+  const close = () => {
+    if (eventId !== null) {
+      selectEvent(null);
+      history.replaceState(null, "", location.pathname);
+    }
+    open("");
+  };
   if (panel === "通知中心")
     return (
       <Inbox
@@ -308,6 +327,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
         en={en}
         hidden={hidden}
         tests={tests}
+        eventId={eventId}
+        refreshInbox={refreshInbox}
+        mark={mark}
       />
     );
   if (panel === "設定")
@@ -341,7 +363,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
           className={"circle " + (read ? "" : "dot")}
           aria-label={t("通知中心", "Notifications")}
           onClick={() => {
-            mark(true);
+            if (!fresh) mark(true);
             open("通知中心");
           }}
         >
@@ -472,7 +494,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
               usd={usd}
               hidden={hidden}
               en={en}
-              attempt={attempt}
+              series={series}
             />
           ) : changed ? (
             <section>
@@ -817,7 +839,11 @@ async function entry() {
       clearTimeout(timer);
       const remaining = user.expires * 1000 - Date.now();
       if (remaining <= 0)
-        location.replace(params.has("inbox") ? "?welcome&inbox" : "?welcome");
+        location.replace(
+          params.has("inbox")
+            ? "?welcome&inbox=" + encodeURIComponent(params.get("inbox") ?? "")
+            : "?welcome",
+        );
       else
         timer = window.setTimeout(checkExpiry, Math.min(remaining, 86400000));
     };

@@ -115,7 +115,7 @@ export async function testPush(request, env) {
     .bind(user, now)
     .run();
   if (!claim.meta.changes) return Response.json({ status: "limited" });
-  const status = await send(env, user, crypto.randomUUID(), "test", en, [sub]);
+  const status = await send(env, user, "test-" + now, "test", en, [sub]);
   if (status === "sent")
     await env.DB.prepare(
       "UPDATE push_tests SET accepted_at=? WHERE user_id=? AND requested_at=?",

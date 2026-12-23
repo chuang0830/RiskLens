@@ -80,10 +80,18 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.equal(await (await inspect()).json(), null);
   const a = await sign("a"),
     b = await sign("b");
-  async function call(cookie, id, body, status = 200) {
+  async function call(cookie, id, body, status = 200, revision) {
     const request = new Request(origin + "/api/v1/portfolio", {
       method: body ? "PUT" : "GET",
-      headers: { cookie, origin, "X-RiskLens": "1", "X-RiskLens-Account": id },
+      headers: {
+        cookie,
+        origin,
+        "X-RiskLens": "1",
+        "X-RiskLens-Account": id,
+        ...(revision !== undefined
+          ? { "X-RiskLens-Revision": String(revision) }
+          : {}),
+      },
       body: JSON.stringify(body),
     });
     const res = await onRequest({ request, env });
@@ -232,6 +240,11 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.match(calls[0].headers.authorization, /^vapid /);
   assert.ok((await (await api(b, "b")).json()).testTime);
   assert.equal((await (await api(a, "a")).json()).testTime, undefined);
+  const testTime = (await (await api(b, "b")).json()).testTime;
+  const sync = () => call(b, "b", undefined, 200, 1);
+  assert.deepEqual(await sync(), { revision: 1, unread: true });
+  await api(b, "b", "PATCH", { ids: [], testTime });
+  assert.deepEqual(await sync(), { revision: 1, unread: false });
   calls.length = 0;
   const time = new Date();
   time.setUTCHours(15, 0, 0, 0);
@@ -249,7 +262,12 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.equal(calls[0].headers["content-encoding"], "aes128gcm");
   assert.match(calls[0].headers.authorization, /^vapid /);
   assert.equal(calls[0].body.byteLength, 4096);
-  const after = await call(b, "b");
+  const after = await sync();
+  assert.equal(after.unread, true);
+  const event = (await (await api(b, "b")).json()).events[0];
+  assert.equal(event.observed, "1");
+  await api(a, "a", "PATCH", { ids: [event.id] });
+  assert.equal((await call(b, "b")).unread, true);
   assert.equal(after.holdings[0].rules.停損.triggered, true);
   assert.equal(after.revision, 2);
   assert.equal(after.holdings[0].rules.停利.on, true);
@@ -258,7 +276,15 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   await run(1000);
   await run(1000);
   assert.equal(calls.length, 2);
+  await api(b, "b", "PATCH", { ids: [event.id] });
+  const remaining = (await (await api(b, "b")).json()).events.filter(
+    (e) => !e.readAt,
+  );
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].side, "target");
+  await api(b, "b", "PATCH", { ids: [remaining[0].id] });
   const final = await call(b, "b");
+  assert.equal(final.unread, false);
   assert.equal(final.holdings[0].rules.停利.triggered, true);
   assert.equal(final.holdings[0].rules.停損.triggered, true);
   assert.equal((await api(b, "b", "DELETE", sub)).status, 200);

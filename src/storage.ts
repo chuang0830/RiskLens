@@ -7,6 +7,7 @@ type Holding = Pick<
   "id" | "m" | "price" | "risk" | "ratio" | "rules" | "entries"
 >;
 type Portfolio = {
+  unread: boolean;
   revision: number;
   completed: boolean;
   prefs: Prefs | null;
@@ -16,13 +17,16 @@ export let portfolio: Portfolio;
 let queue = Promise.resolve();
 let blocked = false;
 let pending = 0;
-async function request(body?: object) {
+async function request(body?: object, revision?: number) {
   if (!account) throw Error("No session");
   const payload = body && JSON.stringify(body);
   const res = await fetch("/api/v1/portfolio", {
     method: body ? "PUT" : "GET",
     headers: {
       "X-RiskLens": "1",
+      ...(revision === undefined
+        ? {}
+        : { "X-RiskLens-Revision": String(revision) }),
       "X-RiskLens-Account": account.id,
       "Content-Type": "application/json",
     },
@@ -32,6 +36,26 @@ async function request(body?: object) {
   });
   if (!res.ok) throw Error(String(res.status));
   return res.json();
+}
+export async function syncPortfolio(cancelled: () => boolean) {
+  if (!(await flushed()) || pending || cancelled()) return;
+  const revision = portfolio.revision;
+  const result = await request(undefined, revision);
+  if (
+    cancelled() ||
+    blocked ||
+    pending ||
+    revision !== portfolio.revision ||
+    !Number.isSafeInteger(result?.revision) ||
+    result.revision < revision
+  )
+    return;
+  const changed = result.revision !== revision;
+  if (changed) {
+    if (!Array.isArray(result.holdings)) return;
+    portfolio = result;
+  }
+  return { changed, unread: !!result.unread };
 }
 export async function load() {
   portfolio = await request();

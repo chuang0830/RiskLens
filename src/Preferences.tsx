@@ -4,7 +4,7 @@ import { account, accountKey } from "./auth";
 import { PushGuide } from "./PushGuide";
 import { ZonePicker } from "./ZonePicker";
 import { Digest, local, zoneName, schedule } from "./Digest";
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -409,6 +409,9 @@ export function Inbox({
   en,
   hidden,
   tests,
+  eventId,
+  refreshInbox,
+  mark,
 }: {
   back: () => void;
   en: boolean;
@@ -416,6 +419,9 @@ export function Inbox({
   zone: string;
   demo?: boolean;
   tests: string[];
+  eventId: string | null;
+  refreshInbox: number;
+  mark: (read: boolean) => void;
 }) {
   const [filter, choose] = useState(0),
     t = language(en);
@@ -429,6 +435,8 @@ export function Inbox({
     kind: "target" | "stop",
     price: string,
     iso: string,
+    id?: string,
+    observed?: string,
   ) {
     const target = kind === "target";
     const side = target ? t("停利", "take-profit") : t("停損", "stop-loss");
@@ -436,6 +444,8 @@ export function Inbox({
     const amount = hidden ? "" : " " + price;
     return {
       iso,
+      id,
+      observed,
       kind,
       type: 1,
       symbol,
@@ -477,11 +487,21 @@ export function Inbox({
     if (demo) return;
     let active = true;
     pushApi()
-      .then((data) => {
-        if (active) {
-          setEvents(data.events);
-          setTestTime(data.testTime);
+      .then(async (data) => {
+        if (!active) return;
+        setError(false);
+        setEvents(data.events);
+        setTestTime(data.testTime);
+        const ids = data.events
+          .filter((e) => e.id && e.readAt === null)
+          .map((e) => e.id);
+        if (ids.length || data.testUnread) {
+          await pushApi("PATCH", undefined, undefined, {
+            ids,
+            testTime: data.testUnread ? data.testTime : undefined,
+          });
         }
+        if (active) mark(true);
       })
       .catch(() => {
         if (active) setError(true);
@@ -489,11 +509,12 @@ export function Inbox({
     return () => {
       active = false;
     };
-  }, [demo]);
+  }, [demo, refreshInbox, mark]);
   const feed = [
     ...(demo ? tests : testTime ? [new Date(testTime).toISOString()] : []).map(
       (time) => ({
         iso: time,
+        id: "test-" + Date.parse(time),
         kind: "test" as const,
         type: 1,
         title: t("測試通知", "Test notification"),
@@ -529,12 +550,25 @@ export function Inbox({
           e.side,
           (e.currency === "TWD" ? "NT$" : "US$") + e.level,
           new Date(e.time).toISOString(),
+          e.id,
+          e.observed
+            ? (e.currency === "TWD" ? "NT$" : "US$") + e.observed
+            : undefined,
         ),
       ),
     )
     .map((r) => ({ ...r, ...local(r.iso, zone) }))
     .sort((a, b) => Date.parse(b.iso) - Date.parse(a.iso));
   const [active, setActive] = useState<(typeof feed)[number]>();
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!eventId || opened.current) return;
+    const found = feed.find((item) => "id" in item && item.id === eventId);
+    if (found) {
+      opened.current = true;
+      setActive(found);
+    }
+  }, [eventId, feed]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [active]);
@@ -586,6 +620,13 @@ export function Inbox({
                 {a.side}
                 {t("點 ", " level ")}
                 {hidden ? "••••" : a.price}
+                {a.observed && (
+                  <>
+                    <br />
+                    {t("觸發價 ", "Trigger price ")}
+                    {hidden ? "••••" : a.observed}
+                  </>
+                )}
                 <br />
                 {t("時間：", "Time ")}
                 <time>

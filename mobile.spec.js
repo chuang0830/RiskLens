@@ -1104,3 +1104,144 @@ test("version check defers updates while editing and reloads only on request", a
   await Promise.all([p.waitForEvent("load"), click("立即更新")]);
   await expect(p.locator(".summary")).toBeVisible();
 });
+
+test("resume, live push, editing and inbox sync preserve quotes", async ({
+  page: p,
+}) => {
+  await p.clock.install();
+  let revision = 1,
+    unread = false,
+    quotes = 0,
+    history = 0,
+    checks = 0;
+  const event = {
+    id: "evt",
+    symbol: "VOO",
+    currency: "USD",
+    side: "stop",
+    observed: "489.25",
+    level: "490",
+    time: Date.now(),
+  };
+  await p.route("**/api/auth", (r) =>
+    r.fulfill({
+      json: {
+        id: "sync",
+        email: "sync@example.com",
+        expires: Date.now() / 1000 + 3600,
+      },
+    }),
+  );
+  await p.route("**/api/v1/portfolio", (r) => {
+    if (r.request().method() === "PUT")
+      return r.fulfill({ json: { revision: ++revision } });
+    const known = r.request().headers()["x-risklens-revision"];
+    if (known) checks++;
+    const summary = { revision, unread };
+    return r.fulfill({
+      json:
+        known === String(revision)
+          ? summary
+          : {
+              ...summary,
+              completed: true,
+              prefs: null,
+              holdings: [
+                {
+                  m: 1,
+                  id: "VOO",
+                  price: "500",
+                  risk: "",
+                  ratio: "3",
+                  rules: {
+                    停損: { price: "490", on: !unread, triggered: unread },
+                    停利: { price: "", on: false },
+                  },
+                  entries: [
+                    { side: "初始", quantity: "1", price: "500", date: "" },
+                  ],
+                },
+              ],
+            },
+    });
+  });
+  await p.route("**/trade-plans/quote?*", (r) => {
+    quotes++;
+    return r.fulfill({
+      json: {
+        data: { price: 501, previous: 500, name: "VOO", time: Date.now() },
+      },
+    });
+  });
+  await p.route("**/assets/*/daily-close", (r) => {
+    history++;
+    return r.fulfill({
+      json: { data: [{ date: "2026-12-01", price: "501" }] },
+    });
+  });
+  await p.route("**/trade-plans/exchange-rates", (r) =>
+    r.fulfill({ json: { data: { USD: "31" } } }),
+  );
+  await p.route("**/api/v1/push", (r) => {
+    if (r.request().method() === "PATCH") {
+      expect(r.request().postDataJSON().ids).toEqual(["evt"]);
+      unread = false;
+      return r.fulfill({ json: { ok: true } });
+    }
+    return r.fulfill({
+      json: { events: [{ ...event, readAt: unread ? null : 1 }] },
+    });
+  });
+  await p.goto("http://127.0.0.1:5186/?portfolio");
+  const toggle = p.getByRole("switch", { name: "VOO停損" });
+  const bell = p.getByRole("button", { name: "通知中心" });
+  await expect(toggle).toBeChecked();
+  await expect.poll(() => history).toBe(1);
+  const resume = () =>
+    p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await resume();
+  await expect.poll(() => checks).toBe(1);
+  await p.getByRole("button", { name: "編輯", exact: true }).first().click();
+  revision++;
+  unread = true;
+  await resume();
+  await expect(p.getByRole("dialog")).toBeVisible();
+  expect(checks).toBe(1);
+  await p.getByRole("button", { name: "關閉", exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await expect(bell).toHaveClass(/dot/);
+  unread = false;
+  await resume();
+  await expect(bell).not.toHaveClass(/dot/);
+  unread = true;
+  await p.evaluate(() =>
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "risklens-push" } }),
+    ),
+  );
+  await expect(bell).toHaveClass(/dot/);
+  await bell.click();
+  await expect.poll(() => unread).toBe(false);
+  await p.getByText("返回", { exact: true }).click();
+  await expect(bell).not.toHaveClass(/dot/);
+  expect(quotes).toBe(1);
+  expect(history).toBe(1);
+  const before = checks;
+  await p.evaluate(() =>
+    Object.defineProperty(document, "hidden", {
+      value: true,
+      configurable: true,
+    }),
+  );
+  await p.clock.fastForward(300000);
+  await p.evaluate(() => {
+    delete document.hidden;
+  });
+  await p.clock.fastForward(300000);
+  await expect.poll(() => checks).toBe(before + 1);
+  expect(quotes).toBe(1);
+  expect(history).toBe(1);
+  await p.goto("http://127.0.0.1:5186/?inbox=evt");
+  await expect(p.locator(".inbox.detail")).toContainText("觸發價 US$489.25");
+  await expect(p.locator(".inbox.detail")).toContainText("停損點 US$490");
+});

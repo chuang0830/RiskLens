@@ -40,7 +40,10 @@ export function GoogleLogin({ en }: { en: boolean }) {
             if (!(await auth())) return fail();
             location.replace(
               new URLSearchParams(location.search).has("inbox")
-                ? "?inbox"
+                ? "?inbox=" +
+                    encodeURIComponent(
+                      new URLSearchParams(location.search).get("inbox") ?? "",
+                    )
                 : "?setup",
             );
           } catch {

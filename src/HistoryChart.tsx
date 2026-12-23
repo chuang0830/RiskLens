@@ -8,7 +8,14 @@ import type { Asset } from "./ledger";
 import { assetKey } from "./quotes";
 
 const prefix = ["", "US:US:", "CRYPTO:CRYPTO:", "TW:TWSE:"];
-function useCloses(keys: string, attempt: number) {
+export function useCloses(holdings: Asset[], live: boolean, attempt: number) {
+  const keys = live
+    ? holdings
+        .filter((h) => Number(h.q) > 0)
+        .map(assetKey)
+        .sort()
+        .join(",")
+    : "";
   const [result, set] = useState<{
     keys: string;
     attempt: number;
@@ -17,7 +24,12 @@ function useCloses(keys: string, attempt: number) {
   useEffect(() => {
     const controller = new AbortController();
     const series = new Map<string, DailyClose[]>();
-    const queue = keys ? keys.split(",") : [];
+    const queue = (keys ? keys.split(",") : []).filter((key) => {
+      const saved =
+        result?.attempt === attempt ? result.series.get(key) : undefined;
+      if (saved) series.set(key, saved);
+      return !saved;
+    });
     async function worker() {
       while (queue.length && !controller.signal.aborted) {
         const key = queue.shift()!;
@@ -61,7 +73,7 @@ export function HistoryChart({
   usd,
   hidden,
   en,
-  attempt,
+  series,
 }: {
   holdings: Asset[];
   market: number;
@@ -69,16 +81,8 @@ export function HistoryChart({
   usd: boolean;
   hidden: boolean;
   en: boolean;
-  attempt: number;
+  series: ReturnType<typeof useCloses>;
 }) {
-  const series = useCloses(
-    holdings
-      .filter((h) => Number(h.q) > 0)
-      .map(assetKey)
-      .sort()
-      .join(","),
-    attempt,
-  );
   const { points, missingFx } = useMemo(() => {
     const selected = holdings.filter(
       (h) => Number(h.q) > 0 && (!market || market === h.m),

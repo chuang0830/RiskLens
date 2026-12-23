@@ -73,12 +73,25 @@ function settings(p) {
   );
 }
 
-export async function loadPortfolio(db, user) {
+// Limit unread indicators to the same recent events that the inbox can display.
+const summary = `revision, (EXISTS (
+ SELECT 1 FROM (SELECT read_at FROM asset_alert_events WHERE user_id=user_preferences.user_id
+ AND level IS NOT NULL ORDER BY observed_at DESC,id DESC LIMIT 100) WHERE read_at IS NULL
+) OR EXISTS (SELECT 1 FROM push_tests WHERE user_id=user_preferences.user_id AND accepted_at>coalesce(read_at,0))) AS unread`;
+export async function loadPortfolio(db, user, knownRevision = null) {
+  if (knownRevision !== null) {
+    const current = await db
+      .prepare(`SELECT ${summary} FROM user_preferences WHERE user_id=?`)
+      .bind(user)
+      .first();
+    if (String(current.revision) === knownRevision)
+      return { ...current, unread: Boolean(current.unread) };
+  }
   // Both reads share one D1 transaction, including the revision used for edits.
   const [profile, ledger] = await db.batch([
     db
       .prepare(
-        "SELECT settings,completed,revision FROM user_preferences WHERE user_id=?",
+        `SELECT settings,completed,${summary} FROM user_preferences WHERE user_id=?`,
       )
       .bind(user),
     db
@@ -133,6 +146,7 @@ export async function loadPortfolio(db, user) {
   }
   return {
     revision: row.revision,
+    unread: Boolean(row.unread),
     completed: !!row.completed,
     prefs: JSON.parse(row.settings),
     holdings: [...map.values()],

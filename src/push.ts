@@ -1,5 +1,8 @@
 import { account } from "./auth";
 export type PriceEvent = {
+  id: string;
+  observed?: string;
+  readAt?: number | null;
   symbol: string;
   side: "stop" | "target";
   level: string;
@@ -10,10 +13,12 @@ export async function pushApi(
   method = "GET",
   subscription?: PushSubscription,
   en?: boolean,
+  seen?: { ids: string[]; testTime?: number },
 ): Promise<{
   publicKey: string | null;
   events: PriceEvent[];
   testTime?: number;
+  testUnread?: boolean;
   status?: string;
 }> {
   if (!account) throw Error("No account");
@@ -21,12 +26,15 @@ export async function pushApi(
     method,
     headers: {
       "X-RiskLens": "1",
+
       "X-RiskLens-Account": account.id,
       "Content-Type": "application/json",
     },
-    body: subscription
-      ? JSON.stringify({ ...subscription.toJSON(), en })
-      : undefined,
+    body: seen
+      ? JSON.stringify(seen)
+      : subscription
+        ? JSON.stringify({ ...subscription.toJSON(), en })
+        : undefined,
     cache: "no-store",
   });
   if (!response.ok) throw Error("Push unavailable");

@@ -7,7 +7,7 @@ export async function onRequest({ env, request }) {
       headers: { "Cache-Control": "private, no-store" },
     });
   const { method, headers } = request;
-  if (!["GET", "PUT", "DELETE", "POST"].includes(method))
+  if (!["GET", "PUT", "DELETE", "POST", "PATCH"].includes(method))
     return reply(null, 405);
   if (
     headers.get("X-RiskLens") !== "1" ||
@@ -31,22 +31,55 @@ export async function onRequest({ env, request }) {
     .bind("google:" + identity.id)
     .first();
   if (!user) return reply(null, 403);
+  if (method === "PATCH") {
+    const payload = await request.text();
+    if (payload.length > 5000) return reply(null, 413);
+    let data;
+    try {
+      data = JSON.parse(payload);
+    } catch {
+      return reply(null, 400);
+    }
+    const { ids, testTime } = data || {};
+    if (
+      !Array.isArray(ids) ||
+      ids.length > 100 ||
+      ids.some((id) => typeof id !== "string" || id.length > 64) ||
+      (testTime != null && !Number.isSafeInteger(testTime))
+    )
+      return reply(null, 400);
+    const now = Date.now();
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE asset_alert_events SET read_at=? WHERE user_id=? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(now, user.id, JSON.stringify(ids)),
+      db
+        .prepare(
+          "UPDATE push_tests SET read_at=? WHERE user_id=? AND accepted_at=?",
+        )
+        .bind(now, user.id, testTime ?? null),
+    ]);
+    return reply({ ok: true });
+  }
   if (method === "GET") {
-    if (!env.VAPID_PUBLIC_KEY) return reply({ publicKey: null, events: [] });
-    const { results } = await db
-      .prepare(
-        `SELECT a.symbol,a.quote_currency AS currency,e.side,e.observed_at AS time,e.level FROM asset_alert_events e JOIN assets a ON a.id=e.asset_id WHERE e.user_id=? AND e.level IS NOT NULL ORDER BY observed_at DESC LIMIT 100`,
-      )
-      .bind(user.id)
-      .all();
-    const test = await db
-      .prepare("SELECT accepted_at FROM push_tests WHERE user_id=?")
-      .bind(user.id)
-      .first();
+    const [events, tests] = await db.batch([
+      db
+        .prepare(
+          `SELECT e.id,a.symbol,a.quote_currency AS currency,e.side,e.observed_at AS time,e.level,e.observed_price AS observed,e.read_at AS readAt FROM asset_alert_events e JOIN assets a ON a.id=e.asset_id WHERE e.user_id=? AND e.level IS NOT NULL ORDER BY observed_at DESC,e.id DESC LIMIT 100`,
+        )
+        .bind(user.id),
+      db
+        .prepare("SELECT accepted_at,read_at FROM push_tests WHERE user_id=?")
+        .bind(user.id),
+    ]);
+    const test = tests.results[0];
     return reply({
       publicKey: env.VAPID_PUBLIC_KEY || null,
-      events: results,
+      events: events.results,
       testTime: test?.accepted_at,
+      testUnread: !!test?.accepted_at && test.accepted_at > (test.read_at ?? 0),
     });
   }
   if (Number(headers.get("Content-Length")) > 4096) return reply(null, 413);

@@ -33,7 +33,10 @@ export async function onRequest({ request, env }) {
   try {
     const user = await ownerId(env.DB, identity.id);
     if (!user) return reply(null, 403);
-    if (method === "GET") return reply(await loadPortfolio(env.DB, user));
+    if (method === "GET")
+      return reply(
+        await loadPortfolio(env.DB, user, headers.get("X-RiskLens-Revision")),
+      );
     if (Number(headers.get("Content-Length")) > 250000) return reply(null, 413);
     const raw = await request.text();
     if (raw.length > 250000) return reply(null, 413);
