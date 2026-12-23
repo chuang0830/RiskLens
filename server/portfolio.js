@@ -77,7 +77,7 @@ function settings(p) {
 const summary = `revision, (EXISTS (
  SELECT 1 FROM (SELECT read_at FROM asset_alert_events WHERE user_id=user_preferences.user_id
  AND level IS NOT NULL ORDER BY observed_at DESC,id DESC LIMIT 100) WHERE read_at IS NULL
-) OR EXISTS (SELECT 1 FROM push_tests WHERE user_id=user_preferences.user_id AND accepted_at>coalesce(read_at,0))) AS unread`;
+) OR EXISTS (SELECT 1 FROM (SELECT read_at FROM news_digests WHERE user_id=user_preferences.user_id ORDER BY published_at DESC,id DESC LIMIT 30) WHERE read_at IS NULL) OR EXISTS (SELECT 1 FROM push_tests WHERE user_id=user_preferences.user_id AND accepted_at>coalesce(read_at,0))) AS unread`;
 export async function loadPortfolio(db, user, knownRevision = null) {
   if (knownRevision !== null) {
     const current = await db

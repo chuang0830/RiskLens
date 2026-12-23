@@ -1,3 +1,4 @@
+import type { Choice } from "./Subscriptions";
 import { usePortfolioSync } from "./usePortfolioSync";
 import { UpdatePrompt } from "./UpdatePrompt";
 import { HistoryChart, useCloses } from "./HistoryChart";
@@ -153,6 +154,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
     [panel, open] = useState(fresh && params.has("inbox") ? "通知中心" : ""),
     [eventId, selectEvent] = useState(params.get("inbox")),
+    [choices, changeChoices] = useState<Choice[]>([]),
     [tests, record] = useState<string[]>([]),
     [updated, refresh] = useState("2026年12月16日 下午5:34");
   const { prefs, patch } = usePreferences();
@@ -321,6 +323,17 @@ function App({ fresh = false }: { fresh?: boolean }) {
   if (panel === "通知中心")
     return (
       <Inbox
+        subscriptions={{
+          choices,
+          change: changeChoices,
+          held: holdings
+            .filter((h) => Number(h.q.replaceAll(",", "")) > 0)
+            .map((h) => ({
+              m: h.m,
+              id: h.id,
+              name: quotes[assetKey(h)]?.name || (h.synthetic ? h.id : h.name),
+            })),
+        }}
         demo={!fresh}
         zone={prefs.zone}
         back={close}

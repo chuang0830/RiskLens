@@ -80,8 +80,8 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.equal(await (await inspect()).json(), null);
   const a = await sign("a"),
     b = await sign("b");
-  async function call(cookie, id, body, status = 200, revision) {
-    const request = new Request(origin + "/api/v1/portfolio", {
+  async function call(cookie, id, body, status = 200, revision, suffix = "") {
+    const request = new Request(origin + "/api/v1/portfolio" + suffix, {
       method: body ? "PUT" : "GET",
       headers: {
         cookie,
@@ -150,6 +150,38 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.equal((await (await getHistory(a, "a")).json()).data[0].price, "42");
   assert.equal((await getHistory(b, "b")).status, 404);
   const state = await call(await sign("a"), "a");
+  const subscriptions = (cookie, id, body, status = 200) =>
+    call(cookie, id, body, status, undefined, "?subscriptions");
+  const [row] = await subscriptions(a, "a");
+  assert.equal(row.id, asset.id);
+  assert.deepEqual(await subscriptions(b, "b"), []);
+  await subscriptions(a, "b", undefined, 409);
+  await subscriptions(a, "a", { ...row, enabled: 1 }, 400);
+  const { publishNews } = await import("../server/news.js");
+  const published = Date.parse("2026-12-23T14:00Z");
+  let sent = 0;
+  const providers = {
+    feed: async () => [
+      {
+        title: "ABC expands",
+        source: "Example",
+        published,
+        url: "https://news.google.com/rss/articles/example",
+      },
+    ],
+    quote: async () => ({ price: 18 }),
+    send: async () => {
+      sent++;
+      return "sent";
+    },
+  };
+  await publishNews(env, published, providers);
+  await publishNews(env, published, providers);
+  assert.equal(sent, 1);
+  assert.ok((await read()).unread);
+  const digest = await env.DB.prepare("SELECT id FROM news_digests").first();
+  await env.DB.prepare("UPDATE news_digests SET read_at=1").run();
+  assert.deepEqual(await subscriptions(a, "a", { ...row, enabled: false }), []);
   assert.deepEqual(state.prefs, prefs);
   assert.ok(state.completed);
   assert.deepEqual(state.holdings[0].entries, asset.entries);
@@ -174,6 +206,10 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   asset.entries.pop();
   await save(3);
   assert.equal(+(await position()).quantity, 3);
+  assert.deepEqual(await subscriptions(a, "a"), []);
+  assert.deepEqual(await subscriptions(b, "b", { ...row, enabled: true }), [
+    row,
+  ]);
   asset.rules.停利.on = true;
   await call(b, "b", { kind: "save", asset, revision: 0 });
   await call(a, "a", { kind: "remove", asset, revision: 4 });
@@ -193,10 +229,10 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
       auth: randomBytes(16).toString("base64url"),
     },
   };
-  const api = (cookie, id, method = "GET", body) =>
+  const api = (cookie, id, method = "GET", body, suffix = "") =>
     push({
       env,
-      request: new Request(origin + "/api/v1/push", {
+      request: new Request(origin + "/api/v1/push" + suffix, {
         method,
         headers: {
           origin,
@@ -287,6 +323,55 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   assert.equal(final.unread, false);
   assert.equal(final.holdings[0].rules.停利.triggered, true);
   assert.equal(final.holdings[0].rules.停損.triggered, true);
+  await env.DB.prepare("UPDATE news_digests SET read_at=NULL").run();
+  const detail = "?digest=" + digest.id;
+  assert.equal((await api(b, "b", "GET", undefined, detail)).status, 404);
+  assert.equal((await (await api(b, "b")).json()).digests.length, 0);
+  const saved = (await (await api(a, "a", "GET", undefined, detail)).json())[0];
+  assert.equal(saved.id, "ABC");
+  assert.equal(+saved.position.cost, 12);
+  assert.equal(+saved.position.q, 2);
+  assert.equal(saved.position.price, 18);
+  await api(b, "b", "PATCH", { ids: [digest.id] });
+  assert.ok((await read()).unread);
+  await api(a, "a", "PATCH", { ids: [digest.id] });
+  assert.equal((await read()).unread, false);
+  await publishNews(env, published + 86400000, providers);
+  assert.equal(sent, 1);
+  await call(b, "b", {
+    kind: "settings",
+    prefs,
+    completed: true,
+    revision: (await call(b, "b")).revision,
+  });
+  await subscriptions(a, "a", {
+    m: 1,
+    id: "VOO",
+    name: "Vanguard",
+    enabled: true,
+  });
+  await publishNews(env, published + 86400000, providers);
+  assert.equal(sent, 3);
+  for (const [cookie, subject, symbol] of [
+    [a, "a", "VOO"],
+    [b, "b", "ABC"],
+  ]) {
+    const inbox = await (await api(cookie, subject)).json();
+    const entries = await (
+      await api(
+        cookie,
+        subject,
+        "GET",
+        undefined,
+        "?digest=" + inbox.digests[0].id,
+      )
+    ).json();
+    assert.deepEqual(
+      entries.map((item) => item.id),
+      [symbol],
+    );
+    assert.equal(Boolean(entries[0].position), symbol === "ABC");
+  }
   assert.equal((await api(b, "b", "DELETE", sub)).status, 200);
 });
 
@@ -631,4 +716,45 @@ test("push includes symbol, observed price and threshold without holdings", asyn
     }),
     "0050 take-profit triggered at NT$86 · Set price NT$85",
   );
+});
+
+test("news sessions use exchange holidays, DST and the selected crypto zone", async () => {
+  const { due } = await import("../server/news.js");
+  const p = { news: true, crypto: "tw", zone: "Asia/Taipei", daily: "08:28" };
+  const at = (m, iso) => due(m, p, Date.parse(iso));
+  assert.equal(at(3, "2026-12-23T00:30Z"), "2026-12-23");
+  assert.equal(at(2, "2026-12-23T00:30Z"), "2026-12-23");
+  assert.equal(at(1, "2026-12-25T14:00Z"), undefined);
+  assert.equal(at(3, "2026-12-25T00:30Z"), undefined);
+  p.crypto = "us";
+  assert.equal(at(2, "2026-07-15T13:00Z"), "2026-07-15");
+  assert.equal(at(1, "2026-07-15T14:00Z"), undefined);
+  p.crypto = "daily";
+  assert.equal(at(2, "2026-12-26T00:30Z"), "2026-12-26");
+  assert.equal(at(2, "2026-12-26T00:35Z"), undefined);
+  p.news = false;
+  assert.equal(at(2, "2026-12-26T00:30Z"), undefined);
+});
+test("news deduplication, unsafe links and AI fallback", async () => {
+  const { parseNews, summarize } = await import("../server/news.js");
+  const row =
+    "<item><title>New product - Publisher</title><source>Publisher</source><link>https://news.google.com/rss/articles/test</link><pubDate>Wed, 23 Dec 2026 00:00:00 GMT</pubDate></item>";
+  const items = parseNews(
+    "<rss><channel><title>Example</title>" +
+      row +
+      row +
+      row.replace("news.google.com", "example.org") +
+      "</channel></rss>",
+    Date.parse("2026-12-23T01:00Z"),
+  );
+  assert.equal(items.length, 1);
+  assert.throws(() => parseNews("<html/>", Date.now()));
+  assert.deepEqual(
+    await summarize({ run: async () => ({ response: "bad" }) }, items, false),
+    items,
+  );
+  const ai = {
+    run: async () => ({ response: '[{"summary":"新品發布","tone":0}]' }),
+  };
+  assert.equal((await summarize(ai, items, false))[0].summary, "新品發布");
 });

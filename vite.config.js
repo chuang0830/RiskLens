@@ -9,6 +9,25 @@ import { onRequest as portfolio } from "./functions/api/v1/portfolio.js";
 import { onRequest as catalog } from "./functions/api/v1/trade-plans/asset-catalog.js";
 import { onRequest as rates } from "./functions/api/v1/trade-plans/exchange-rates.js";
 import { getPlatformProxy } from "wrangler";
+
+function allowedDevHost({ headers, socket }) {
+  const local = socket.localAddress?.replace(/^::ffff:/, "");
+  const remote = socket.remoteAddress?.replace(/^::ffff:/, "");
+  const port = socket.localPort;
+  const loopback = ["::1", "127.0.0.1"];
+  if (loopback.includes(local) && loopback.includes(remote))
+    return ["localhost", "127.0.0.1", "[::1]"].some(
+      (host) => headers.host === host + ":" + port,
+    );
+  // Only accept LAN requests addressed to the actual local interface.
+  const privateIPv4 = /^(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./;
+  return (
+    privateIPv4.test(local) &&
+    privateIPv4.test(remote) &&
+    headers.host === local + ":" + port
+  );
+}
+
 export default defineConfig(({ mode }) => {
   const vapid = loadEnv(mode, process.cwd(), "VAPID_");
   const { VAPID_PUBLIC_KEY } = vapid;
@@ -71,11 +90,7 @@ export default defineConfig(({ mode }) => {
             if (!handler) return next();
             try {
               const url = "http://" + req.headers.host;
-              if (
-                !["http://localhost:5186", "http://127.0.0.1:5186"].includes(
-                  url,
-                )
-              ) {
+              if (!allowedDevHost(req)) {
                 res.writeHead(403).end();
                 return;
               }
@@ -128,6 +143,7 @@ export default defineConfig(({ mode }) => {
       },
     ],
     server: {
+      host: true,
       headers: { "Referrer-Policy": "no-referrer-when-downgrade" },
       port: 5186,
       strictPort: true,

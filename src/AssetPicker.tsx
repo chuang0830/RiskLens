@@ -1,48 +1,12 @@
 import { useMemo, useEffect, useId, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
-import {
-  assetCatalog,
-  type CatalogAsset,
-  type MarketCatalog,
-  type AssetMarket,
-} from "../shared/asset-catalog";
-
-const codes: Record<number, AssetMarket> = { 1: "US", 2: "CRYPTO", 3: "TW" };
+import type { CatalogAsset, MarketCatalog } from "../shared/asset-catalog";
+import { codes, normalize, ticker, search, getCatalog } from "./catalog";
 const placeholders = {
   US: ["搜尋美股代號或名稱", "Search US stocks by symbol or name"],
   CRYPTO: ["搜尋加密貨幣代號或名稱", "Search crypto by symbol or name"],
   TW: ["搜尋台股代號或名稱", "Search Taiwan stocks by symbol or name"],
 };
-const normalize = (s: string) => s.trim().toUpperCase().replaceAll("臺", "台");
-const ticker = (a: CatalogAsset, market: AssetMarket) =>
-  market === "CRYPTO" ? a.symbol + "/USDT" : a.symbol;
-
-function search(
-  items: CatalogAsset[],
-  market: AssetMarket,
-  query: string,
-  exists: (symbol: string) => boolean,
-) {
-  const exact: CatalogAsset[] = [],
-    names: CatalogAsset[] = [],
-    partial: CatalogAsset[] = [];
-  for (const a of items) {
-    const code = normalize(ticker(a, market)),
-      name = normalize(a.name),
-      alias = normalize(a.alias ?? "");
-    if (exists(a.symbol)) continue;
-    if (normalize(a.symbol) === query || code === query) exact.push(a);
-    else if (name === query || alias === query) names.push(a);
-    else if (
-      code.includes(query) ||
-      name.includes(query) ||
-      alias.includes(query)
-    )
-      partial.push(a);
-  }
-  return [...exact, ...names, ...partial];
-}
-
 export function AssetPicker({
   market,
   en,
@@ -75,27 +39,9 @@ export function AssetPicker({
   useEffect(() => {
     if (!started || catalog) return;
     const controller = new AbortController();
-    async function load() {
-      try {
-        const response = await fetch(
-          "/api/v1/trade-plans/asset-catalog?market=" + code,
-          { signal: controller.signal },
-        );
-        if (!response.ok) throw Error();
-        const { data } = await response.json();
-        if (!Array.isArray(data?.assets)) throw Error();
-        if (!controller.signal.aborted) setCatalog(data);
-      } catch {
-        if (!controller.signal.aborted)
-          setCatalog({
-            partial: true,
-            assets: Object.entries(assetCatalog[code].symbols).map(
-              ([symbol, name]) => ({ symbol, name, venue: code }),
-            ),
-          });
-      }
-    }
-    void load();
+    void getCatalog(code, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setCatalog(data);
+    });
     return () => controller.abort();
   }, [code, started, catalog]);
   const expanded = open && !!query && !composing;

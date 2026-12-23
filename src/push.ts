@@ -1,4 +1,11 @@
 import { account } from "./auth";
+export type NewsRecord = {
+  id: string;
+  market: number;
+  time: number;
+  preview: string;
+  readAt: number | null;
+};
 export type PriceEvent = {
   id: string;
   observed?: string;
@@ -17,6 +24,7 @@ export async function pushApi(
 ): Promise<{
   publicKey: string | null;
   events: PriceEvent[];
+  digests?: NewsRecord[];
   testTime?: number;
   testUnread?: boolean;
   status?: string;

@@ -1405,3 +1405,91 @@ body:has(.welcome) {
   margin: 0;
   min-height: 44px;
 }
+.subscribe {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.subscriptions header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+}
+.subscriptions header > div {
+  overflow-wrap: anywhere;
+}
+.subscriptions p,
+.subscriptions header span,
+.subscriptions header div div,
+.digest-source,
+.sentiment.neutral {
+  color: var(--dim);
+}
+.subscriptions input {
+  width: 100%;
+  min-height: 44px;
+}
+.subscriptions input {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 16px;
+}
+.subscriptions section header {
+  border-bottom: 1px solid var(--line);
+}
+.subscriptions small {
+  margin-left: 6px;
+  font-weight: 700;
+}
+.detail .sentiment {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-weight: 700;
+}
+.digest-source {
+  font-size: 12px;
+}
+.detail dl {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.detail dd {
+  overflow-wrap: anywhere;
+}
+.detail nav + .meta {
+  margin-top: 20px;
+}
+@media (max-width: 370px) {
+  .inbox .subhead {
+    gap: 5px;
+  }
+  .inbox .subhead h1 {
+    font-size: 16px;
+  }
+  .inbox .pill {
+    padding-inline: 9px;
+  }
+  .detail dd {
+    font-size: 13px;
+  }
+}
+.subscriptions header b {
+  font-size: 17px;
+}
+.subscriptions p {
+  margin: 0 0 16px;
+  text-align: left;
+}
+.detail dd span {
+  color: inherit;
+}
+.detail .sentiment.up,
+.green .detail .sentiment.down {
+  color: #ff554b;
+}
+.detail .sentiment.down,
+.green .detail .sentiment.up {
+  color: #10bf7b;
+}

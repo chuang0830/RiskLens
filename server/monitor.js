@@ -1,3 +1,4 @@
+import { publishNews } from "./news.js";
 import Decimal from "decimal.js";
 import {
   createWindowReader,
@@ -105,6 +106,9 @@ export async function monitor(env, time, read = createWindowReader(env)) {
 export default {
   fetch: testPush,
   async scheduled(event, env) {
+    // Give time-sensitive price alerts first use of the Worker request budget.
     await monitor(env, event.scheduledTime);
+    if (env.NEWS_ENABLED === "true")
+      await publishNews(env, event.scheduledTime);
   },
 };

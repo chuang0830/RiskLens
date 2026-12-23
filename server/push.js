@@ -24,6 +24,17 @@ export function validEndpoint(endpoint) {
   }
 }
 export function notificationBody(side, en, details) {
+  if (side === "news")
+    return (
+      en
+        ? [
+            "",
+            "US premarket news",
+            "Daily crypto news",
+            "Taiwan premarket news",
+          ]
+        : ["", "美股開盤前個股訊息", "加密貨幣每日訊息", "台股開盤前個股訊息"]
+    )[details.market];
   if (side === "test")
     return en
       ? "Test notification from RiskLens"

@@ -33,7 +33,7 @@ export async function onRequest({ env, request }) {
   if (!user) return reply(null, 403);
   if (method === "PATCH") {
     const payload = await request.text();
-    if (payload.length > 5000) return reply(null, 413);
+    if (payload.length > 7000) return reply(null, 413);
     let data;
     try {
       data = JSON.parse(payload);
@@ -43,13 +43,18 @@ export async function onRequest({ env, request }) {
     const { ids, testTime } = data || {};
     if (
       !Array.isArray(ids) ||
-      ids.length > 100 ||
+      ids.length > 130 ||
       ids.some((id) => typeof id !== "string" || id.length > 64) ||
       (testTime != null && !Number.isSafeInteger(testTime))
     )
       return reply(null, 400);
     const now = Date.now();
     await db.batch([
+      db
+        .prepare(
+          "UPDATE news_digests SET read_at=? WHERE user_id=? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(now, user.id, JSON.stringify(ids)),
       db
         .prepare(
           "UPDATE asset_alert_events SET read_at=? WHERE user_id=? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))",
@@ -64,7 +69,15 @@ export async function onRequest({ env, request }) {
     return reply({ ok: true });
   }
   if (method === "GET") {
-    const [events, tests] = await db.batch([
+    const digest = new URL(request.url).searchParams.get("digest");
+    if (digest) {
+      const row = await db
+        .prepare("SELECT snapshot FROM news_digests WHERE user_id=? AND id=?")
+        .bind(user.id, digest)
+        .first();
+      return row ? reply(JSON.parse(row.snapshot)) : reply(null, 404);
+    }
+    const [events, tests, digests] = await db.batch([
       db
         .prepare(
           `SELECT e.id,a.symbol,a.quote_currency AS currency,e.side,e.observed_at AS time,e.level,e.observed_price AS observed,e.read_at AS readAt FROM asset_alert_events e JOIN assets a ON a.id=e.asset_id WHERE e.user_id=? AND e.level IS NOT NULL ORDER BY observed_at DESC,e.id DESC LIMIT 100`,
@@ -73,11 +86,17 @@ export async function onRequest({ env, request }) {
       db
         .prepare("SELECT accepted_at,read_at FROM push_tests WHERE user_id=?")
         .bind(user.id),
+      db
+        .prepare(
+          "SELECT id,market,published_at AS time,preview,read_at AS readAt FROM news_digests WHERE user_id=? ORDER BY published_at DESC,id DESC LIMIT 30",
+        )
+        .bind(user.id),
     ]);
     const test = tests.results[0];
     return reply({
       publicKey: env.VAPID_PUBLIC_KEY || null,
       events: events.results,
+      digests: digests.results,
       testTime: test?.accepted_at,
       testUnread: !!test?.accepted_at && test.accepted_at > (test.read_at ?? 0),
     });

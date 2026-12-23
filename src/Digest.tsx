@@ -1,4 +1,4 @@
-import { holdings } from "./demo";
+import { initial, clean } from "./ledger";
 export const zones = [
   "Asia/Taipei",
   "America/New_York",
@@ -38,139 +38,276 @@ export function local(iso: string, zone: string) {
 }
 export const schedule = (zone: string, summer: boolean) =>
   local(summer ? "2026-07-15T13:00Z" : "2026-12-16T14:00Z", zone).time;
-const groups = holdings
-  .filter((h) => h.m !== 1)
-  .map((h) => {
-    const unit = h.m === 3 ? "NT$" : "US$";
-    const items: string[][] = [];
-    if (h.id === "BTC")
-      items.push([
-        "Bitcoin retreats after a volatile session",
-        "模擬新聞",
-        "2026-12-15T18:20Z",
-        "比特幣在震盪後回落，短線賣壓增加。",
-        "Bitcoin pulled back as selling pressure increased.",
-      ]);
-    if (h.id === "2330")
-      items.push([
-        "半導體類股走弱，台積電小幅回落",
-        "模擬新聞",
-        "2026-12-15T06:30Z",
-        "半導體類股回檔，台積電收盤低於前一交易日。",
-        "TSMC closed lower as semiconductor stocks declined.",
-      ]);
-    return {
-      id: h.id,
-      name: h.name,
-      values: [h.q, unit + h.cost, unit + h.price],
-      items,
-    };
-  });
+import { useEffect, useState } from "react";
+import { account } from "./auth";
+type Article = {
+  title: string;
+  source: string;
+  published: number;
+  url?: string;
+  summary?: string;
+  tone?: number;
+};
+type Item = {
+  id: string;
+  name: string;
+  unavailable?: boolean;
+  articles: Article[];
+  position?: {
+    q: string;
+    cost: string;
+    price: number | string | null;
+    stop: string | null;
+    target: string | null;
+  };
+};
+const snapshot = initial();
 export function Digest({
+  digestId,
+  market,
+  iso,
   zone,
   en,
   hidden,
 }: {
+  digestId?: string;
+  market: number;
+  iso: string;
   zone: string;
   en: boolean;
   hidden: boolean;
 }) {
-  const t = (zh: string, eng: string) => (en ? eng : zh);
-  function stamp(iso: string) {
-    const { date, time } = local(iso, zone);
+  const t = (zh: string, english: string) => (en ? english : zh);
+  const news: Record<string, [string, string, number][]> = {
+    "2330": [
+      [
+        t("台積電擴充先進製程產能", "TSMC expands advanced chip capacity"),
+        t(
+          "新產線將分階段投產，可望增加高階晶片供應。",
+          "New production lines could increase supply of advanced chips.",
+        ),
+        1,
+      ],
+      [
+        t("台積電公布法說會日期", "TSMC sets earnings call date"),
+        t(
+          "公司將在法說會說明下一季展望。",
+          "Management will discuss next quarter’s outlook.",
+        ),
+        0,
+      ],
+    ],
+    BTC: [
+      [
+        t("比特幣現貨 ETF 出現淨流出", "Spot Bitcoin ETFs see outflows"),
+        t(
+          "贖回金額超過申購金額，短期買盤減弱。",
+          "Redemptions exceeded inflows, indicating softer demand.",
+        ),
+        -1,
+      ],
+    ],
+    MSFT: [
+      [
+        t("微軟雲端業務成長", "Microsoft cloud revenue grows"),
+        t(
+          "企業客戶增加雲端服務用量，帶動營收。",
+          "Increased enterprise usage lifted cloud revenue.",
+        ),
+        1,
+      ],
+    ],
+    AAPL: [
+      [
+        t("蘋果即將公布財報", "Apple to report earnings"),
+        t(
+          "市場關注服務業務營收與新機銷量。",
+          "Investors await service revenue and device sales figures.",
+        ),
+        0,
+      ],
+    ],
+  };
+  const [items, setItems] = useState<Item[]>();
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    if (!digestId || !account) return;
+    const controller = new AbortController();
+    fetch("/api/v1/push?digest=" + encodeURIComponent(digestId), {
+      signal: controller.signal,
+      cache: "no-store",
+      headers: { "X-RiskLens": "1", "X-RiskLens-Account": account.id },
+    })
+      .then(async (r) => {
+        if (!r.ok) throw Error();
+        const rows = await r.json();
+        if (!Array.isArray(rows)) throw Error();
+        setItems(rows);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) fail(true);
+      });
+    return () => controller.abort();
+  }, [digestId]);
+  if (digestId && !items)
     return (
-      <>
-        <time>
-          {date} {time}
-        </time>
-        （{zoneName(zone, en)}）
-      </>
+      <p>
+        {failed
+          ? t("無法讀取新聞", "Could not load news")
+          : t("載入中…", "Loading…")}
+      </p>
     );
-  }
-  const query = (
-    <small>
-      {t("查詢時間：", "Checked ")}
-      {stamp("2026-12-16T00:28Z")}
-    </small>
-  );
+  const rows: Item[] = digestId
+    ? items!
+    : snapshot
+        .filter((h) => h.m === market)
+        .map((h) => ({
+          id: h.id,
+          name: h.name,
+          position: {
+            q: h.q,
+            cost: h.cost,
+            price: h.price,
+            stop: h.rules.停損.price,
+            target: h.rules.停利.price,
+          },
+          articles: (news[h.id] ?? []).map(([title, summary, tone]) => ({
+            title,
+            summary,
+            tone,
+            source: t("示範新聞", "Sample news"),
+            published: Date.parse(iso),
+          })),
+        }));
+  const money = (value: string | number) =>
+    (market === 3 ? "NT$" : "US$") +
+    Number(clean(String(value))).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 12,
+    });
   return (
     <>
-      <article>
-        <b>{t("AI 摘要 · 模擬範例", "AI summary · Sample")}</b>
-        <div>
-          {t(
-            "台積電隨半導體類股回落，兆豐金近 24 小時查無重大相關新聞。比特幣震盪後走低。",
-            "TSMC closed lower. No major updates for Mega Financial. Bitcoin pulled back after a volatile session.",
-          )}
-        </div>
-        <aside>
-          {t(
-            "本則為虛構的台股與加密貨幣持倉摘要。",
-            "Fictional Taiwan and crypto digest.",
-          )}
-        </aside>
-        {query}
-      </article>
-      {groups.map((g) => (
-        <section key={g.id}>
-          <h2>
-            {g.id} <span>{g.name}</span>{" "}
-            <small>
-              {g.id === "BTC" ? t("加密貨幣", "Crypto") : t("台股", "TW")}
-            </small>
-          </h2>
-          {g.items.length ? (
-            g.items.map(([title, source, iso, zh, eng]) => (
-              <article key={title}>
-                <h4>{title}</h4>
-                <small>
-                  {source} ・ {stamp(iso)}{" "}
-                  <b className="sentiment">{t("偏負面", "Negative")}</b>
-                </small>
-                <div>
-                  <b>{t("AI 重點：", "AI notes · ")}</b>
-                  {t(zh, eng)}
-                </div>
-                <small>
-                  {t(
-                    "原文連結 ↗（範例未附網址）",
-                    "Source link unavailable in sample",
-                  )}
-                </small>
-              </article>
-            ))
-          ) : (
-            <aside>
-              {t("查無重大相關新聞", "No major news")}
-              <br />
-              {query}
-            </aside>
-          )}
-          <aside>
-            <b>{t("持倉資料", "Position snapshot")}</b>
-            <dl>
-              {[
-                t("數量（股／顆）", "Quantity"),
-                t("平均成本", "Average cost"),
-                t("現價（整理當下）", "Price at publication"),
-                t("停損", "Stop"),
-                t("停利", "Target"),
-              ].map((label, i) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>
-                    {i > 2
-                      ? t("未設定", "Not set")
-                      : hidden
-                        ? "••••"
-                        : g.values[i]}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </aside>
-        </section>
-      ))}
+      {rows.map((h) => {
+        const pos = h.position;
+        function level(price: string | null) {
+          if (!price || !Number(price)) return t("未設定", "Not set");
+          if (!pos?.price) return money(price);
+          const pct =
+            (Number(clean(String(pos.price))) / Number(price) - 1) * 100;
+          return (
+            <>
+              {money(price)} {en ? "(" : "（距現價 "}
+              <span style={{ whiteSpace: "nowrap" }}>
+                {pct >= 0 ? "+" : ""}
+                {pct.toFixed(2)}%
+              </span>
+              {en ? " from price)" : "）"}
+            </>
+          );
+        }
+        return (
+          <section key={h.id}>
+            <h2>
+              {h.id} <span>{h.name === h.id ? "" : h.name}</span>
+            </h2>
+            {!h.articles.length && (
+              <aside>
+                {h.unavailable
+                  ? t("新聞來源暫時無法使用", "News source unavailable")
+                  : t(
+                      "近 24 小時查無相關新聞",
+                      "No related news in the past 24 hours",
+                    )}
+              </aside>
+            )}
+            {h.articles.map(
+              ({ title, summary, tone, source, published, url }) => {
+                const { date, time } = local(
+                  new Date(published).toISOString(),
+                  zone,
+                );
+                return (
+                  <article key={url ?? title}>
+                    <h4>{title}</h4>
+                    <div className="digest-source">
+                      {source} ·{" "}
+                      <time>
+                        {date} {time}
+                      </time>{" "}
+                      ({zoneName(zone, en)})
+                    </div>
+                    {summary && tone !== undefined ? (
+                      <>
+                        <b>{t("AI 摘要", "AI summary")}</b>{" "}
+                        <span
+                          className={
+                            "sentiment " + ["down", "neutral", "up"][tone + 1]
+                          }
+                        >
+                          {
+                            (en
+                              ? ["Negative", "Neutral", "Positive"]
+                              : ["偏負面", "中性", "偏正面"])[tone + 1]
+                          }
+                        </span>
+                        {digestId && (
+                          <small className="digest-source">
+                            {t("依新聞標題整理", "Based on headline")}
+                          </small>
+                        )}
+                        <div>{summary}</div>
+                      </>
+                    ) : (
+                      <div>
+                        {t("AI 摘要暫時無法使用", "AI summary unavailable")}
+                      </div>
+                    )}
+                    {url?.startsWith("https://news.google.com/") && (
+                      <a
+                        style={{ color: "inherit" }}
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("原文連結 ↗", "Read article ↗")}
+                      </a>
+                    )}
+                  </article>
+                );
+              },
+            )}
+            {pos && (
+              <aside>
+                <b>{t("持倉資料", "Position")}</b>
+                <dl>
+                  {[
+                    t("數量（股／顆）", "Quantity"),
+                    t("平均成本", "Average cost"),
+                    t("現價（整理當下）", "Price at publication"),
+                    t("停損", "Stop-loss"),
+                    t("停利", "Take-profit"),
+                  ].map((name, i) => (
+                    <div key={name}>
+                      <dt>{name}</dt>
+                      <dd>
+                        {hidden
+                          ? "••••"
+                          : [
+                              pos.q,
+                              money(pos.cost),
+                              pos.price ? money(pos.price) : "—",
+                              level(pos.stop),
+                              level(pos.target),
+                            ][i]}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </aside>
+            )}
+          </section>
+        );
+      })}
     </>
   );
 }

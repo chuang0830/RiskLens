@@ -1,4 +1,5 @@
-import { pushApi, type PriceEvent } from "./push";
+import { Subscriptions, type SubscriptionProps } from "./Subscriptions";
+import { pushApi, type NewsRecord, type PriceEvent } from "./push";
 import { portfolio, savePrefs, logout } from "./storage";
 import { account, accountKey } from "./auth";
 import { PushGuide } from "./PushGuide";
@@ -48,6 +49,9 @@ export function usePreferences() {
       return defaults;
     }
   });
+  const detect = () =>
+    Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei";
+  const [device, setDevice] = useState(detect);
   useEffect(() => {
     const root = document.documentElement;
     root.lang = prefs.en ? "en" : "zh-Hant";
@@ -55,7 +59,7 @@ export function usePreferences() {
     root.classList.toggle("green", prefs.green);
     if (account && portfolio) {
       savePrefs(
-        prefs,
+        prefs.followDevice ? { ...prefs, zone: device } : prefs,
         portfolio.completed ||
           (!portfolio.prefs &&
             localStorage.getItem(accountKey("completed")) === "yes"),
@@ -67,10 +71,7 @@ export function usePreferences() {
     } catch {
       /* In-memory preferences still work without storage. */
     }
-  }, [prefs]);
-  const detect = () =>
-    Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei";
-  const [device, setDevice] = useState(detect);
+  }, [prefs, device]);
   useEffect(() => {
     const sync = () => setDevice(detect());
     window.addEventListener("focus", sync);
@@ -89,10 +90,12 @@ export const language = (en: boolean) => (zh: string, english: string) =>
   en ? english : zh;
 export const labels = ["All", "US", "Crypto", "TW"];
 function Top({
+  children,
   title,
   back,
   en,
 }: {
+  children?: ReactNode;
   title: string;
   back: () => void;
   en: boolean;
@@ -104,6 +107,7 @@ function Top({
         {en ? "Back" : "返回"}
       </button>
       <h1>{title}</h1>
+      {children}
     </header>
   );
 }
@@ -403,6 +407,7 @@ export function Preferences({
   );
 }
 export function Inbox({
+  subscriptions,
   demo = true,
   zone,
   back,
@@ -417,6 +422,7 @@ export function Inbox({
   en: boolean;
   hidden: boolean;
   zone: string;
+  subscriptions: SubscriptionProps;
   demo?: boolean;
   tests: string[];
   eventId: string | null;
@@ -480,6 +486,7 @@ export function Inbox({
       ),
     };
   }
+  const [digests, setDigests] = useState<NewsRecord[]>([]);
   const [testTime, setTestTime] = useState<number>();
   const [events, setEvents] = useState<PriceEvent[]>([]);
   const [error, setError] = useState(false);
@@ -492,7 +499,8 @@ export function Inbox({
         setError(false);
         setEvents(data.events);
         setTestTime(data.testTime);
-        const ids = data.events
+        setDigests(data.digests ?? []);
+        const ids = [...data.events, ...(data.digests ?? [])]
           .filter((e) => e.id && e.readAt === null)
           .map((e) => e.id);
         if (ids.length || data.testUnread) {
@@ -529,20 +537,50 @@ export function Inbox({
             ),
       }),
     ),
-    {
-      iso: "2026-12-16T00:29Z",
+    ...(demo
+      ? [3, 2, 1].map((market) => ({
+          market,
+          id: "demo-" + market,
+          time: Date.parse(
+            market === 1 ? "2026-12-15T14:00Z" : "2026-12-16T00:30Z",
+          ),
+          preview: "",
+        }))
+      : digests
+    ).map(({ market, id, time, preview }) => ({
+      id,
+      market,
+      iso: new Date(time).toISOString(),
       kind: "news" as const,
       type: 2,
-      title: t("台股＋BTC 開盤前個股訊息", "Taiwan & BTC · Before the open"),
-      body: t(
-        "今天的追蹤清單包含 2330、2886 和 BTC。可在首頁切換台股或加密市場，查看各筆持倉及通知設定。",
-        "Today’s watchlist includes 2330, 2886 and BTC. Check your positions and alerts in the TW and Crypto tabs.",
-      ),
-    },
+      title: [
+        "",
+        t("美股開盤前個股訊息", "US premarket news"),
+        t("加密貨幣每日訊息", "Daily crypto news"),
+        t("台股開盤前個股訊息", "Taiwan premarket news"),
+      ][market],
+      body: !demo
+        ? preview
+        : [
+            "",
+            t(
+              "MSFT 雲端業務成長，AAPL 即將公布財報。",
+              "MSFT cloud growth and upcoming AAPL results.",
+            ),
+            t(
+              "BTC 現貨 ETF 資金淨流出。",
+              "BTC spot ETFs recorded net outflows.",
+            ),
+            t(
+              "2330 擴充先進製程產能，2886 暫無重大新聞。",
+              "2330 expands capacity. No major news for 2886.",
+            ),
+          ][market],
+    })),
     triggered("AAPL", "target", "US$222.00", "2026-12-15T15:13Z"),
     triggered("AAPL", "stop", "US$195.00", "2026-12-15T14:54Z"),
   ]
-    .filter((r) => demo || r.kind === "test")
+    .filter((r) => demo || r.kind === "test" || r.kind === "news")
     .concat(
       events.map((e) =>
         triggered(
@@ -559,6 +597,7 @@ export function Inbox({
     )
     .map((r) => ({ ...r, ...local(r.iso, zone) }))
     .sort((a, b) => Date.parse(b.iso) - Date.parse(a.iso));
+  const [editing, setEditing] = useState(false);
   const [active, setActive] = useState<(typeof feed)[number]>();
   const opened = useRef(false);
   useEffect(() => {
@@ -571,7 +610,7 @@ export function Inbox({
   }, [eventId, feed]);
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, [active]);
+  }, [active, editing]);
   const now = new Date(),
     today = local(now.toISOString(), zone).date;
   const prior = new Date(today + "T00:00Z");
@@ -582,6 +621,17 @@ export function Inbox({
       : day === prior.toISOString().slice(0, 10)
         ? t("昨天", "Yesterday")
         : day;
+  if (editing)
+    return (
+      <main className="inbox">
+        <Top
+          title={t("個股訂閱", "Subscriptions")}
+          en={en}
+          back={() => setEditing(false)}
+        />
+        <Subscriptions {...subscriptions} demo={demo} en={en} />
+      </main>
+    );
   if (active) {
     const a = active;
     return (
@@ -591,6 +641,37 @@ export function Inbox({
           back={() => setActive(undefined)}
           en={en}
         />
+        {a.kind === "news" && (
+          <nav>
+            {[3, 2, 1]
+              .map((m) =>
+                m === a.market
+                  ? a
+                  : feed.find(
+                      (row) =>
+                        row.kind === "news" &&
+                        (demo || row.date === a.date) &&
+                        row.market === m,
+                    ),
+              )
+              .map(
+                (item) =>
+                  item?.kind === "news" && (
+                    <button
+                      key={item.market}
+                      aria-pressed={a.market === item.market}
+                      onClick={() => setActive(item)}
+                    >
+                      {en
+                        ? labels[item.market]
+                        : item.market === 2
+                          ? "加密"
+                          : markets[item.market]}
+                    </button>
+                  ),
+              )}
+          </nav>
+        )}
         <div className={"meta kind" + a.type}>
           <b>{names[a.type]}</b>
           <time>
@@ -598,11 +679,17 @@ export function Inbox({
           </time>
           （{zoneName(zone, en)}）
         </div>
-        <h1>
-          {a.title} {a.type === 2 && <time>（2026-12-16）</time>}
-        </h1>
-        {a.type === 2 ? (
-          <Digest zone={zone} en={en} hidden={hidden} />
+        <h1>{a.title}</h1>
+        {a.kind === "news" ? (
+          <Digest
+            key={a.id}
+            digestId={demo ? undefined : a.id}
+            market={a.market}
+            iso={a.iso}
+            zone={zone}
+            en={en}
+            hidden={hidden}
+          />
         ) : (
           <article>
             {!("side" in a) ? (
@@ -655,7 +742,11 @@ export function Inbox({
   }
   return (
     <main className="inbox">
-      <Top title={t("推播紀錄", "Notifications")} back={back} en={en} />
+      <Top title={t("推播紀錄", "Notifications")} back={back} en={en}>
+        <button className="pill subscribe" onClick={() => setEditing(true)}>
+          {t("個股訂閱", "Subscribe")}
+        </button>
+      </Top>
       <nav>
         {names.map((name, i) => (
           <button

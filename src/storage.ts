@@ -17,10 +17,14 @@ export let portfolio: Portfolio;
 let queue = Promise.resolve();
 let blocked = false;
 let pending = 0;
-async function request(body?: object, revision?: number) {
+export async function subscriptionRequest(body?: object) {
+  if (!(await flushed())) throw Error();
+  return request(body, undefined, "?subscriptions");
+}
+async function request(body?: object, revision?: number, suffix = "") {
   if (!account) throw Error("No session");
   const payload = body && JSON.stringify(body);
-  const res = await fetch("/api/v1/portfolio", {
+  const res = await fetch("/api/v1/portfolio" + suffix, {
     method: body ? "PUT" : "GET",
     headers: {
       "X-RiskLens": "1",

@@ -33,6 +33,32 @@ export async function onRequest({ request, env }) {
   try {
     const user = await ownerId(env.DB, identity.id);
     if (!user) return reply(null, 403);
+    if (new URL(request.url).searchParams.has("subscriptions")) {
+      if (method === "PUT") {
+        const { m, id, name, enabled } = (await request.json()) ?? {};
+        if (
+          ![1, 2, 3].includes(m) ||
+          typeof id !== "string" ||
+          !/^[A-Z0-9][A-Z0-9.-]{0,39}$/.test(id) ||
+          typeof name !== "string" ||
+          !name.trim() ||
+          name.length > 256 ||
+          typeof enabled !== "boolean"
+        )
+          return reply(null, 400);
+        await env.DB.prepare(
+          "INSERT INTO news_subscriptions(user_id,m,id,name,enabled) VALUES(?,?,?,?,?) ON CONFLICT(user_id,m,id) DO UPDATE SET enabled=excluded.enabled,name=excluded.name",
+        )
+          .bind(user, m, id, name, +enabled)
+          .run();
+      }
+      const { results } = await env.DB.prepare(
+        "SELECT m,id,name FROM news_subscriptions WHERE user_id=? AND enabled=1 ORDER BY m,id",
+      )
+        .bind(user)
+        .all();
+      return reply(results);
+    }
     if (method === "GET")
       return reply(
         await loadPortfolio(env.DB, user, headers.get("X-RiskLens-Revision")),

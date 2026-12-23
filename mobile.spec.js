@@ -113,7 +113,7 @@ test("settings and notification center", async ({ page: p }) => {
   await click("系統訊息");
   await expect(p.locator(".notice")).toHaveCount(2);
   await click("個股訊息");
-  await expect(p.locator(".notice")).toHaveCount(1);
+  await expect(p.locator(".notice")).toHaveCount(3);
   await click("返回");
   await click("設定");
   await p.screenshot({ path: "screenshots/settings.png", fullPage: true });
@@ -126,7 +126,7 @@ test("settings and notification center", async ({ page: p }) => {
   await click("返回");
   await expect(p.locator("nav")).not.toContainText("美股");
   await click("通知中心");
-  await expect(p.locator(".notice")).toHaveCount(4);
+  await expect(p.locator(".notice")).toHaveCount(6);
   await p.reload();
   await click("新增持倉");
   await p.getByRole("switch", { name: "風險報酬管理" }).click();
@@ -165,14 +165,19 @@ test("digest, system details and time zones", async ({ page: p }) => {
   await click("返回");
   await click("通知中心");
   await click("個股訊息");
-  await p.locator(".notice h2 button").click();
-  await expect(p.locator(".detail dl")).toHaveCount(3);
+  await p.locator(".notice h2 button").first().click();
+  await expect(p.locator(".detail dl")).toHaveCount(2);
   await expect(p.locator(".detail footer")).toHaveCount(0);
   await p.screenshot({ path: "screenshots/digest.png" });
   await p.setViewportSize({ width: 320, height: 720 });
   expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBe(
     320,
   );
+  await click("加密");
+  await expect(p.locator(".detail dl")).toHaveCount(1);
+  await click("美股");
+  await expect(p.locator(".detail dl").last()).toContainText("+14.87%");
+  await p.screenshot({ path: "screenshots/us-news.png", fullPage: true });
   await click("返回");
   await click("系統訊息");
   await p.locator(".notice h2 button").first().click();
@@ -193,7 +198,11 @@ test("digest, system details and time zones", async ({ page: p }) => {
   await p.getByLabel("每日時間").fill("07:30");
   await click("返回");
   await click("通知中心");
-  await expect(p.locator(".kind2 time")).toHaveText("19:29");
+  await expect(p.locator(".kind2 time")).toHaveText([
+    "19:30",
+    "19:30",
+    "09:00",
+  ]);
 });
 test("fixed zone survives device mode", async ({ page: p }) => {
   p.setDefaultTimeout(3000);
@@ -1244,4 +1253,123 @@ test("resume, live push, editing and inbox sync preserve quotes", async ({
   await p.goto("http://127.0.0.1:5186/?inbox=evt");
   await expect(p.locator(".inbox.detail")).toContainText("觸發價 US$489.25");
   await expect(p.locator(".inbox.detail")).toContainText("停損點 US$490");
+});
+test("individual news subscriptions", async ({ page: p }) => {
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.route("**/asset-catalog?market=TW", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          assets: [
+            { symbol: "24540", name: "Other" },
+            { symbol: "2454", name: "聯發科" },
+          ],
+        },
+      },
+    }),
+  );
+  await p.goto("http://127.0.0.1:5186/?demo");
+  const click = (name) => p.getByRole("button", { name, exact: true }).click();
+  await click("通知中心");
+  await click("個股訂閱");
+  await p.screenshot({ path: "screenshots/subscriptions.png", fullPage: true });
+  await click("台股");
+  await p.getByRole("searchbox").fill("2454");
+  const first = p.locator(".subscriptions section button").first();
+  await expect(first).toHaveAttribute("aria-label", "2454");
+  await first.click();
+  const notice = p.locator(".subscriptions [role=status]");
+  await expect(notice).toHaveText("2454已訂閱");
+  await expect(p.getByRole("button", { name: "完成" })).toHaveCount(0);
+  await click("返回");
+  await click("個股訂閱");
+  const other = p.getByRole("switch", { name: "2454", exact: true });
+  await expect(other).toBeChecked();
+  await other.click();
+  await expect(notice).toHaveText("2454關閉訂閱");
+  await expect(other).toHaveCount(0);
+  const held = p.getByRole("switch", { name: "2330", exact: true });
+  await held.click();
+  await expect(notice).toHaveText("2330關閉訂閱");
+  await expect(notice).toBeEmpty();
+  await expect(held).not.toBeChecked();
+});
+
+test("news push opens its own snapshot and hides positions for watch-only symbols", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 320, height: 740 });
+  const time = Date.now();
+  await p.route("**/api/auth", (r) =>
+    r.fulfill({
+      json: {
+        id: "news",
+        email: "news@example.com",
+        expires: time / 1000 + 3600,
+      },
+    }),
+  );
+  await p.route("**/api/v1/portfolio", (r) =>
+    r.fulfill({
+      json: {
+        revision: 1,
+        completed: true,
+        prefs: null,
+        holdings: [],
+        unread: true,
+      },
+    }),
+  );
+  await p.route("**/api/v1/push", (r) =>
+    r.fulfill({
+      json: {
+        events: [],
+        digests: [
+          { id: "abc", market: 3, time, preview: "公告" },
+          { id: "def", market: 1, time: time - 172800000, preview: "Earlier" },
+        ],
+      },
+    }),
+  );
+  await p.route("**/api/v1/push?digest=abc", (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: "2330",
+          name: "台積電",
+          articles: [
+            {
+              title: "公告",
+              published: time,
+              source: "報社",
+              url: "https://news.google.com/rss/articles/example",
+              tone: 0,
+              summary: "公司發布公告。",
+            },
+          ],
+          position: {
+            q: "20",
+            cost: "300",
+            price: 600,
+            stop: "500",
+            target: null,
+          },
+        },
+        { id: "2454", name: "聯發科", articles: [], unavailable: true },
+      ],
+    }),
+  );
+  await p.goto("http://127.0.0.1:5186/?inbox=abc");
+  await expect(p.locator(".detail dl")).toHaveCount(1);
+  await expect(p.locator(".detail dl")).toContainText("+20.00%");
+  await expect(p.locator(".detail article")).toContainText("公司發布公告。");
+  await expect(p.locator(".detail")).toContainText("新聞來源暫時無法使用");
+  await expect(p.locator(".detail nav button")).toHaveCount(1);
+  await expect(p.locator(".detail a")).toHaveAttribute(
+    "href",
+    "https://news.google.com/rss/articles/example",
+  );
+  expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
 });
