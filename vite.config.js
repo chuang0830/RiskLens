@@ -79,8 +79,29 @@ export default defineConfig(({ mode }) => {
             ["/api/v1/trade-plans/exchange-rates", rates],
             ["/api/v1/trade-plans/quote", quote],
           ]);
-          let proxy;
+          let proxy, aiProxy;
+          const localAI =
+            rss.NEWS_LOCAL_AI === "true"
+              ? {
+                  run: async (...args) => {
+                    const service = await (aiProxy ??= getPlatformProxy({
+                      configPath: "wrangler.ai-local.json",
+                      persist: false,
+                      remoteBindings: true,
+                    }).catch((error) => {
+                      aiProxy = undefined;
+                      throw error;
+                    }));
+                    return service.env.AI.run(...args);
+                  },
+                }
+              : undefined;
           server.httpServer?.once("close", async () => {
+            if (aiProxy)
+              await aiProxy.then(
+                (p) => p.dispose(),
+                () => {},
+              );
             if (proxy) await (await proxy).dispose();
           });
           server.middlewares.use(async (req, res, next) => {
@@ -117,6 +138,8 @@ export default defineConfig(({ mode }) => {
                             const bindings = {
                               ...rss,
                               ...vapid,
+                              AI: localAI,
+                              NEWS_AI_LIMIT: "30",
                               DB: (await (proxy ??= getPlatformProxy())).env.DB,
                             };
                             if (request.url === "https://monitor.internal/news")

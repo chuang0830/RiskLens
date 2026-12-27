@@ -1,5 +1,6 @@
-import { articleLanguage, priority, projectKey } from "./news-rank.js";
-import { searchUnzoi } from "./unzoi.js";
+import { articleLanguage } from "../shared/news-language.ts";
+import { priority, projectKey } from "./news-rank.js";
+import { searchUnzoi, UnzoiUnavailable } from "./unzoi.js";
 import { optech } from "./optech.js";
 import { officialNews, hasOfficial } from "./official-news.js";
 import { cachedMedia, cachedFeed, cachedSummaries } from "./news-cache.js";
@@ -54,13 +55,27 @@ function safeLink(link) {
     return false;
   }
 }
+const chineseNames = {
+  TSLA: "特斯拉",
+  NVDA: "輝達",
+  AAPL: "蘋果",
+  MSFT: "微軟",
+  AMZN: "亞馬遜",
+  AMD: "超微",
+  GOOGL: "谷歌",
+  TSM: "台積電",
+};
 export function relevant(title, m, id) {
   const name = m === 3 ? names.get(id) : assetCatalog[markets[m]].symbols[id];
   const normalized = title
     .normalize("NFKC")
     .toUpperCase()
     .replaceAll("臺", "台");
-  const candidates = [id, ...(name?.split(/\s+(?=[\u4e00-\u9fff])/u) ?? [])];
+  const candidates = [
+    id,
+    ...(m === 1 && chineseNames[id] ? [chineseNames[id]] : []),
+    ...(name?.split(/\s+(?=[\u4e00-\u9fff])/u) ?? []),
+  ];
   return candidates.some((candidate) => {
     const term = candidate
       .normalize("NFKC")
@@ -74,7 +89,7 @@ export function relevant(title, m, id) {
     );
   });
 }
-export function parseNews(xml, time, m, id) {
+export function parseNews(xml, time, m, id, en) {
   if (
     xml.length > 2000000 ||
     /<!DOCTYPE|<!ENTITY/i.test(xml) ||
@@ -110,29 +125,18 @@ export function parseNews(xml, time, m, id) {
     candidates.push({ title, source, published, url: row.link });
   }
   if (channel.item?.length && !valid) throw Error("Unexpected news format");
-  return selectArticles(candidates);
+  return selectArticles(candidates, en);
 }
 
 export function selectArticles(candidates, en) {
   const preferred = en ? "en" : "zh";
-  const preference = (a) =>
-    en === undefined ||
-    a.provider !== "unzoi" ||
-    articleLanguage(a) === preferred
-      ? 1
-      : 0;
   if (en !== undefined)
-    candidates = candidates.filter(
-      (a) => a.provider !== "unzoi" || articleLanguage(a) !== "other",
-    );
+    candidates = candidates.filter((a) => articleLanguage(a) === preferred);
   const items = [],
     seen = new Set();
   const events = new Set();
   for (const item of [...candidates].sort(
-    (a, b) =>
-      preference(b) - preference(a) ||
-      priority(b) - priority(a) ||
-      b.published - a.published,
+    (a, b) => priority(b) - priority(a) || b.published - a.published,
   )) {
     const project = projectKey(item.title);
     if (
@@ -169,7 +173,7 @@ export function selectArticles(candidates, en) {
   return items;
 }
 // Configure a licensed feed for each market. Only the symbol can vary per request.
-export async function headlines(m, id, time, env) {
+export async function headlines(m, id, time, env, en) {
   const template = env["NEWS_RSS_" + markets[m]];
   if (
     !template ||
@@ -185,7 +189,7 @@ export async function headlines(m, id, time, env) {
     signal: AbortSignal.timeout(6000),
   });
   if (!r.ok) throw Error("Feed unavailable");
-  return parseNews(await r.text(), time, m, id);
+  return parseNews(await r.text(), time, m, id, en);
 }
 export async function summarize(ai, items, en) {
   if (!items.length || !ai) return items;
@@ -237,6 +241,7 @@ export async function summarize(ai, items, en) {
       return typeof summary === "string" &&
         summary.trim() &&
         summary.length <= 400 &&
+        articleLanguage({ title: summary }) === (en ? "en" : "zh") &&
         [-1, 0, 1].includes(tone)
         ? { ...a, summary, tone }
         : a;
@@ -260,7 +265,20 @@ export async function unzoiStories(apiKey, m, id, time, env, en = false) {
   const key = m + ":" + id;
   const terms = mediaTerms(key);
   const primary = terms[1] || id;
-  const queries = key === "3:2330" ? [primary, "TSMC"] : [primary];
+  const zh =
+    m === 1 ? chineseNames[id] : terms.find((t) => /\p{Script=Han}/u.test(t));
+  const queries =
+    key === "3:2330"
+      ? en
+        ? ["TSMC"]
+        : [primary, "TSMC"]
+      : !en && zh && zh !== primary
+        ? [zh, primary]
+        : m === 1 &&
+            primary !== id &&
+            (/\bETF\b/i.test(primary) || id === "QQQ")
+          ? [id, primary]
+          : [primary];
   const rows = [];
   let limited = false;
   for (const query of queries) {
@@ -273,10 +291,18 @@ export async function unzoiStories(apiKey, m, id, time, env, en = false) {
         (title) =>
           relevant(title, m, id) ||
           (key === "3:2330" && /\bTSMC\b/i.test(title)),
+        en,
       );
     try {
       const result = env
-        ? await cachedFeed(env, m, id, "unzoi:v3:" + query, time, load)
+        ? await cachedFeed(
+            env,
+            m,
+            id,
+            (en ? "unzoi:v5:en:" : "unzoi:v6:zh:") + query,
+            time,
+            load,
+          )
         : { articles: await load() };
       if (result.limited) {
         limited = true;
@@ -343,7 +369,10 @@ export function parseMedia(payload, keys, time) {
           (relevant(title, Number(market), id) ||
             (key === "3:2330" && /\bTSMC\b/i.test(title))),
       );
-      return [key, selectArticles(matches)];
+      return [
+        key,
+        [...selectArticles(matches, false), ...selectArticles(matches, true)],
+      ];
     }),
   );
 }
@@ -397,6 +426,7 @@ export async function mediaBatch(env, keys, time) {
   );
 }
 
+const refreshInterval = 300_000;
 export async function publishNews(
   env,
   time,
@@ -413,6 +443,8 @@ export async function publishNews(
     sent: 0,
     missing: [],
     failed: [],
+    details: [],
+    summaryFailed: false,
     empty: [],
     partial: false,
     feedLimited: false,
@@ -444,21 +476,21 @@ export async function publishNews(
   }
   const hasBase = (m, id) => hasOfficial(env, m) || (m === 2 && id === "BTC");
   const unzoi = feed === headlines && Boolean(env.NEWS_UNZOI_KEY?.trim());
-  const media = unzoi || (feed === headlines && env.NEWS_GDELT === "true");
-  const symbols =
-    media && !unzoi
-      ? [
-          ...new Set(
-            [...groups.values()]
-              .filter((g) => g.date)
-              .flatMap((g) =>
-                g.rows
-                  .filter((r) => !env["NEWS_RSS_" + markets[r.m]])
-                  .map((r) => r.m + ":" + r.id),
-              ),
-          ),
-        ]
-      : [];
+  const gdelt = feed === headlines && env.NEWS_GDELT === "true";
+  const media = unzoi || gdelt;
+  const symbols = gdelt
+    ? [
+        ...new Set(
+          [...groups.values()]
+            .filter((g) => g.date)
+            .flatMap((g) =>
+              g.rows
+                .filter((r) => !env["NEWS_RSS_" + markets[r.m]])
+                .map((r) => r.m + ":" + r.id),
+            ),
+        ),
+      ]
+    : [];
   if (manualUser) {
     if (!groups.size) return { ...outcome, status: "empty" };
     if (
@@ -473,9 +505,20 @@ export async function publishNews(
       .prepare(
         "INSERT INTO news_refresh(user_id,requested_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET requested_at=excluded.requested_at WHERE requested_at<=? RETURNING user_id",
       )
-      .bind(manualUser, time, time - 300000)
+      .bind(manualUser, time, time - refreshInterval)
       .first();
-    if (!accepted) return { ...outcome, status: "cooldown" };
+    if (!accepted) {
+      const last = await db
+        .prepare("SELECT requested_at FROM news_refresh WHERE user_id=?")
+        .bind(manualUser)
+        .first();
+      return {
+        ...outcome,
+        status: "cooldown",
+        nextRefreshAt: last.requested_at + refreshInterval,
+      };
+    }
+    outcome.nextRefreshAt = time + refreshInterval;
   }
   function shared(key, load) {
     if (!cache.has(key)) cache.set(key, load());
@@ -486,11 +529,17 @@ export async function publishNews(
       m === 2 && id === "BTC"
         ? optech(env, time)
         : officialNews(env, m, id, time, shared);
-    if (!media) return load();
+    if (!media) {
+      const result = await load();
+      if (result.unsupported) throw Error("No applicable source");
+      return result;
+    }
     const start = Math.floor(symbols.indexOf(key) / 10) * 10;
-    const base = hasBase(m, id) ? await load().catch(() => null) : null;
+    const applicable = hasBase(m, id) && (m === 3 ? !en : en);
+    const base = applicable ? await load().catch(() => null) : null;
     if (base?.articles.length === 3) return base;
     let extra;
+    let transient = false;
     if (unzoi) {
       extra = await unzoiStories(
         env.NEWS_UNZOI_KEY,
@@ -499,29 +548,44 @@ export async function publishNews(
         time,
         env,
         en,
-      ).catch(() => null);
-      if (extra?.partial) outcome.partial = true;
-    } else {
+      ).catch((error) => {
+        transient = error instanceof UnzoiUnavailable;
+        return null;
+      });
+      if (extra?.partial && !extra.articles.length) extra = null;
+    }
+    if (gdelt && (!unzoi || transient)) {
       const batch = await shared("media:" + start, () =>
         mediaBatch(env, symbols.slice(start, start + 10), time).catch(
           () => null,
         ),
       );
       extra = batch?.get(key);
+      if (transient && extra && !extra.limited && !extra.unavailable) {
+        const articles = selectArticles(extra.articles, en);
+        if (articles.length) {
+          extra = { ...extra, articles, backup: true };
+        } else extra = null;
+      }
     }
     if (!extra || extra.unavailable) {
       if (extra?.limited) outcome.feedLimited = true;
       if (base?.articles.length) {
-        outcome.partial = true;
-        return base;
+        return { ...base, partial: true };
       }
       if (extra?.limited) return extra;
       throw Error("Media unavailable");
     }
     if (base?.limited) outcome.feedLimited = true;
-    if (hasBase(m, id) && (!base || base.limited)) outcome.partial = true;
+    const incomplete = extra.partial || (applicable && (!base || base.limited));
+    if (incomplete && !extra.articles.length && !base?.articles.length) {
+      if (base?.limited) return base;
+      throw Error("Incomplete source coverage");
+    }
     return {
       limited: false,
+      partial: Boolean(incomplete),
+      backup: extra.backup,
       articles: selectArticles(
         [...(base?.articles ?? []), ...extra.articles],
         en,
@@ -562,31 +626,34 @@ export async function publishNews(
               : assetCatalog[markets[m]].symbols[r.id]) || r.name,
         };
         try {
-          const result = await shared(
-            unzoi ? key + ":lang:" + Boolean(p.en) : key,
-            () =>
-              feed === headlines && !env["NEWS_RSS_" + markets[m]]
-                ? publicStories(m, r.id, key, Boolean(p.en))
-                : cachedFeed(
-                    env,
-                    m,
-                    r.id,
-                    env["NEWS_RSS_" + markets[m]] ?? "fixture",
-                    time,
-                    () => feed(m, r.id, time, env),
-                  ),
+          const result = await shared(key + ":lang:" + Boolean(p.en), () =>
+            feed === headlines && !env["NEWS_RSS_" + markets[m]]
+              ? publicStories(m, r.id, key, Boolean(p.en))
+              : cachedFeed(
+                  env,
+                  m,
+                  r.id,
+                  (env["NEWS_RSS_" + markets[m]] ?? "fixture") +
+                    (p.en ? ":en" : ":zh"),
+                  time,
+                  () => feed(m, r.id, time, env, Boolean(p.en)),
+                ),
           );
           if (result.limited) {
+            item.limited = true;
             marketLimited = true;
             outcome.feedLimited = true;
             item.unavailable = true;
             item.articles = [];
           } else {
+            if (result.backup) item.backup = true;
+            if (result.partial) item.incomplete = true;
+            const selected = selectArticles(result.articles, Boolean(p.en));
             const summarized = await shared(key + ":" + p.en, () =>
-              cachedSummaries(env, result.articles, p.en, (items) =>
+              cachedSummaries(env, selected, p.en, (items) =>
                 summarize(env.AI, items, p.en),
               ),
-            );
+            ).catch(() => ({ articles: selected, limited: false }));
             outcome.aiLimited ||= summarized.limited;
             item.articles = summarized.articles;
           }
@@ -608,6 +675,17 @@ export async function publishNews(
         }
         snapshot.push(item);
       }
+      if (manualUser) {
+        for (const item of snapshot) {
+          const states = [];
+          if (item.backup) states.push("backup");
+          if (item.incomplete) states.push("incomplete");
+          if (!item.limited && !item.articles.length)
+            states.push(item.unavailable ? "unavailable" : "empty");
+          if (states.length)
+            outcome.details.push({ market: m, id: item.id, states });
+        }
+      }
       if (snapshot.every((item) => item.unavailable)) {
         if (!marketLimited) outcome.failed.push(m);
         continue;
@@ -621,16 +699,12 @@ export async function publishNews(
         else outcome.empty.push(m);
         continue;
       }
-      if (
-        snapshot.some(
-          (item) =>
-            item.unavailable ||
-            item.articles.some(
-              (article) => article.provider !== "unzoi" && !article.summary,
-            ),
-        )
-      )
-        outcome.partial = true;
+      outcome.summaryFailed ||= snapshot.some((item) =>
+        item.articles.some((a) => !a.summary),
+      );
+      outcome.partial ||=
+        outcome.summaryFailed ||
+        snapshot.some((item) => item.unavailable || item.incomplete);
       const preview =
         snapshot.find((a) => a.articles.length)?.articles[0].provider ===
         "unzoi"
@@ -703,7 +777,11 @@ export async function manualNews(request, env) {
   const { user } = await request.json();
   if (typeof user !== "string" || !user)
     return new Response(null, { status: 400 });
-  return Response.json(
-    await publishNews(env, Date.now(), { manualUser: user }),
-  );
+  const { nextRefreshAt, ...result } = await publishNews(env, Date.now(), {
+    manualUser: user,
+  });
+  return Response.json({
+    ...result,
+    retryAfterMs: Math.max(0, (nextRefreshAt ?? 0) - Date.now()),
+  });
 }

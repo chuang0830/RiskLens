@@ -1,3 +1,4 @@
+import { articleLanguage } from "../shared/news-language";
 import { initial, clean } from "./ledger";
 export const zones = [
   "Asia/Taipei",
@@ -44,7 +45,7 @@ type Article = {
   title: string;
   source: string;
   indexed?: boolean;
-  provider?: "unzoi";
+  language?: string;
   published: number;
   url?: string;
   summary?: string;
@@ -54,6 +55,8 @@ type Item = {
   id: string;
   name: string;
   unavailable?: boolean;
+  limited?: boolean;
+  incomplete?: boolean;
   articles: Article[];
   position?: {
     q: string;
@@ -190,6 +193,9 @@ export function Digest({
   return (
     <>
       {rows.map((h) => {
+        const articles = h.articles.filter(
+          (a) => articleLanguage(a) === (en ? "en" : "zh"),
+        );
         const pos = h.position;
         function level(price: string | null) {
           if (!price || !Number(price)) return t("未設定", "Not set");
@@ -212,27 +218,36 @@ export function Digest({
             <h2>
               {h.id} <span>{h.name === h.id ? "" : h.name}</span>
             </h2>
-            {!h.articles.length && (
+            {h.incomplete && (
               <aside>
-                {h.unavailable
-                  ? t("新聞來源暫時無法使用", "News source unavailable")
-                  : t(
-                      "近 24 小時查無相關新聞",
-                      "No related news in the past 24 hours",
-                    )}
+                {t(
+                  "部分來源無法取得，以下為可用內容。",
+                  "Some sources were unavailable.",
+                )}
               </aside>
             )}
-            {h.articles.map(
-              ({
-                title,
-                summary,
-                tone,
-                source,
-                published,
-                url,
-                indexed,
-                provider,
-              }) => {
+            {!articles.length && (
+              <aside>
+                {h.limited
+                  ? t("新聞查詢額度已用完", "Daily news limit reached")
+                  : h.unavailable
+                    ? t(
+                        "整理當下無法取得新聞。",
+                        "News was unavailable when this digest was prepared.",
+                      )
+                    : h.articles.length
+                      ? t(
+                          "這則紀錄沒有中文新聞。",
+                          "No English articles in this digest.",
+                        )
+                      : t(
+                          "近 24 小時查無相關新聞",
+                          "No related news in the past 24 hours",
+                        )}
+              </aside>
+            )}
+            {articles.map(
+              ({ title, summary, tone, source, published, url, indexed }) => {
                 const { date, time } = local(
                   new Date(published).toISOString(),
                   zone,
@@ -260,8 +275,7 @@ export function Digest({
                       </time>{" "}
                       ({zoneName(zone, en)})
                     </div>
-                    {provider === "unzoi" ? null : summary &&
-                      tone !== undefined ? (
+                    {summary && tone !== undefined ? (
                       <>
                         <b>{t("AI 摘要", "AI summary")}</b>{" "}
                         <span

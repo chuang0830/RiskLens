@@ -159,18 +159,6 @@ export async function cachedFeed(env, market, symbol, source, time, load) {
 }
 
 export async function cachedSummaries(env, articles, en, load) {
-  // Keep attributed search results out of both model requests and the summary cache.
-  if (articles.some((a) => a.provider === "unzoi")) {
-    const eligible = articles.filter((a) => a.provider !== "unzoi");
-    const result = await cachedSummaries(env, eligible, en, load);
-    let i = 0;
-    return {
-      ...result,
-      articles: articles.map((a) =>
-        a.provider === "unzoi" ? a : result.articles[i++],
-      ),
-    };
-  }
   if (!articles.length || !env.AI) return { articles, limited: false };
   const keys = await Promise.all(
     articles.map(

@@ -163,7 +163,7 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   const providers = {
     feed: async () => [
       {
-        title: "ABC expands",
+        title: "ABC 擴廠",
         source: "Example",
         published,
         url: "https://news.google.com/rss/articles/example",
@@ -264,7 +264,7 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (String(url) === "https://publisher.example/ABC")
       return new Response(
-        `<rss><channel><title>Example</title><item><title>ABC news</title><link>https://publisher.example/abc/story</link><pubDate>${new Date(Date.now() - 60000).toUTCString()}</pubDate></item></channel></rss>`,
+        `<rss><channel><title>Example</title><item><title>ABC 新聞</title><link>https://publisher.example/abc/story</link><pubDate>${new Date(Date.now() - 60000).toUTCString()}</pubDate></item></channel></rss>`,
       );
     if (url !== sub.endpoint) throw Error("Unexpected request");
     calls.push(options);
@@ -396,12 +396,17 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   const result = await (await refresh(b, "b")).json();
   assert.equal(result.saved, 1);
   assert.equal(result.sent, 1);
-  assert.equal((await (await refresh(b, "b")).json()).status, "cooldown");
+  const cooldown = await (await refresh(b, "b")).json();
+  assert.equal(cooldown.status, "cooldown");
+  assert.ok(result.retryAfterMs > 0 && result.retryAfterMs <= 300000);
+  assert.ok(
+    cooldown.retryAfterMs > 0 && cooldown.retryAfterMs <= result.retryAfterMs,
+  );
   assert.equal(calls.length, before + 1);
   const manual = (await (await api(b, "b")).json()).digests.find(
     (d) => d.batch,
   );
-  assert.equal(manual.preview, "ABC news");
+  assert.equal(manual.preview, "ABC 新聞");
   assert.equal(
     (await api(a, "a", "GET", undefined, "?digest=" + manual.id)).status,
     404,
@@ -802,6 +807,7 @@ test("news deduplication, unsafe links and AI fallback", async () => {
     }),
   };
   assert.equal((await summarize(ai, items, false))[0].summary, "新品發布");
+  assert.deepEqual(await summarize(ai, items, true), items);
 });
 
 test("configured market RSS filters before ranking and supports Workers AI object output", async (t) => {
@@ -1149,7 +1155,7 @@ test("Bitcoin Optech accepts newsletters only and expires them after 24 hours", 
   assert.throws(() => parseOptech("<feed></feed>", at));
 });
 
-test("Unzoi keyword coverage, attribution and AI isolation across cache hits", async (t) => {
+test("Unzoi keyword coverage, attribution and AI summary across cache hits", async (t) => {
   const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const { unzoiStories } = await import("../server/news.js");
@@ -1164,9 +1170,13 @@ test("Unzoi keyword coverage, attribution and AI isolation across cache hits", a
     assert.equal(opts.headers["x-api-key"], "fake-key");
     assert.equal(opts.redirect, "manual");
     assert.equal(u.searchParams.get("from"), "20261223010000");
-    assert.equal(u.searchParams.get("to"), "20261224010000");
-    assert.equal(u.searchParams.get("mode"), "keyword");
-    assert.equal(u.searchParams.get("hint_language"), "zho,eng");
+    assert.equal(u.searchParams.get("limit"), "10");
+    assert.deepEqual([...u.searchParams.keys()].sort(), [
+      "from",
+      "language",
+      "limit",
+      "q",
+    ]);
     assert.ok(!url.includes("fake-key"));
     const term = u.searchParams.get("q");
     queries.push(term);
@@ -1199,7 +1209,7 @@ test("Unzoi keyword coverage, attribution and AI isolation across cache hits", a
     [1, "TSLA"],
     [2, "BTC"],
   ]) {
-    const run = () => unzoiStories("fake-key", m, id, time, env);
+    const run = () => unzoiStories("fake-key", m, id, time, env, true);
     await run();
     const { articles } = await run();
     assert.equal(articles.length, 3);
@@ -1211,14 +1221,23 @@ test("Unzoi keyword coverage, attribution and AI isolation across cache hits", a
       [...articles, { title: "Official" }],
       true,
       async (items) => {
-        assert.deepEqual(items, [{ title: "Official" }]);
-        return [{ summary: "Filing", tone: 0 }];
+        return items.map((item) => ({
+          summary: item.provider === "unzoi" ? "News" : "Filing",
+          tone: 0,
+        }));
       },
     );
     assert.equal(enriched.articles[3].summary, "Filing");
-    assert.deepEqual(enriched.articles.slice(0, 3), articles);
+    assert.ok(
+      enriched.articles
+        .slice(0, 3)
+        .every(
+          (a) =>
+            a.summary === "News" && a.tone === 0 && a.source === "example.org",
+        ),
+    );
   }
-  assert.deepEqual(queries, ["台積電", "Tesla", "Bitcoin"]);
+  assert.deepEqual(queries, ["TSMC", "Tesla", "Bitcoin"]);
   partial = true;
   await assert.rejects(unzoiStories("fake-key", 1, "TSLA", time), /Incomplete/);
 });
@@ -1380,7 +1399,7 @@ test("Unzoi ranks per account after shared cache, excluding third languages", as
     "Tesla 訂單",
     "Tesla 工廠",
   ]);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
 });
 
 test("news providers reject redirects without forwarding credentials", async (t) => {
@@ -1419,4 +1438,181 @@ test("news providers reject redirects without forwarding credentials", async (t)
       "api.gdeltproject.org",
     ].map((host) => [host, "manual"]),
   );
+});
+
+test("Taiwan refresh distinguishes no matches, fallback and outages per symbol", async (t) => {
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const DB = proxy.env.DB;
+  const { publishNews } = await import("../server/news.js");
+  const env = { DB, NEWS_GDELT: "true", NEWS_UNZOI_KEY: "fake" };
+  const now = Date.parse("2026-12-24T01:00:00Z");
+  await DB.prepare(
+    "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
+  ).run();
+  await DB.prepare(
+    `INSERT INTO user_preferences(user_id,settings,completed) VALUES('u','{"news":true,"en":false}',1)`,
+  ).run();
+  await DB.prepare(
+    "INSERT INTO news_subscriptions VALUES('u',3,'2330','TSMC',1),('u',3,'2317','Foxconn',1)",
+  ).run();
+  let fallback = 0,
+    mode = "normal",
+    sent = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === "openapi.twse.com.tw")
+      return Response.json(
+        mode === "official"
+          ? [
+              {
+                公司代號: "2330",
+                發言日期: "1151224",
+                發言時間: "083000",
+                "主旨 ": "公司公告",
+              },
+            ]
+          : [],
+      );
+    if (u.hostname === "api.unzoi.com") {
+      if (mode === "normal" || u.searchParams.get("q") === "鴻海")
+        return Response.json({ results: [] });
+      return new Response(null, {
+        status: mode === "unauthorized" ? 401 : 503,
+      });
+    }
+    assert.equal(u.hostname, "api.gdeltproject.org");
+    assert.equal(init.headers, undefined);
+    fallback++;
+    if (mode === "down" || mode === "official")
+      return new Response(null, { status: 429 });
+    return Response.json({
+      articles: [
+        {
+          title: "TSMC 財報",
+          url: "https://example.org/story",
+          seendate: "20261224T003000Z",
+        },
+      ],
+    });
+  });
+  async function run(next, i) {
+    mode = next;
+    await DB.prepare("DELETE FROM news_cache").run();
+    return publishNews(env, now + i * 301000, {
+      manualUser: "u",
+      send: async () => {
+        sent++;
+        return "sent";
+      },
+    });
+  }
+  const empty = await run("normal", 0);
+  assert.deepEqual(empty.empty, [3]);
+  assert.equal(fallback, 0);
+  const backup = await run("backup", 1);
+  assert.equal(backup.saved, 1);
+  assert.deepEqual(
+    backup.details.map((d) => [d.id, d.states]),
+    [
+      ["2317", ["empty"]],
+      ["2330", ["backup"]],
+    ],
+  );
+  assert.equal(fallback, 1);
+  const down = await run("down", 2);
+  assert.deepEqual(down.empty, []);
+  assert.deepEqual(
+    down.details.map((d) => [d.id, d.states]),
+    [
+      ["2317", ["empty"]],
+      ["2330", ["unavailable"]],
+    ],
+  );
+  assert.equal(down.saved, 0);
+  assert.equal(fallback, 2);
+  const official = await run("official", 3);
+  assert.equal(official.saved, 1);
+  assert.deepEqual(official.details[1].states, ["incomplete"]);
+  const badKey = await run("unauthorized", 4);
+  assert.deepEqual(badKey.failed, [3]);
+  assert.equal(fallback, 3);
+  assert.equal(sent, 2);
+});
+
+test("VOO missing from SEC index uses media results without reporting an SEC outage", async (t) => {
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const DB = proxy.env.DB;
+  const { publishNews } = await import("../server/news.js");
+  const env = {
+    DB,
+    NEWS_UNZOI_KEY: "fake",
+    AI: {
+      run: async () => ({
+        response: { results: [{ summary: "ETF inflows", tone: 1 }] },
+      }),
+    },
+    NEWS_SEC_CONTACT: "contact@example.org",
+  };
+  await DB.prepare(
+    "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
+  ).run();
+  await DB.prepare(
+    `INSERT INTO user_preferences(user_id,settings,completed) VALUES('u','{"news":true,"en":true}',1)`,
+  ).run();
+  await DB.prepare(
+    "INSERT INTO news_subscriptions VALUES('u',1,'VOO','VOO',1)",
+  ).run();
+  const queries = [];
+  let mode;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = new URL(url);
+    if (u.hostname === "www.sec.gov")
+      return mode === "secError"
+        ? new Response(null, { status: 503 })
+        : Response.json({
+            fields: ["cik", "ticker"],
+            data: [[320193, "AAPL"]],
+          });
+    assert.equal(u.hostname, "api.unzoi.com");
+    const query = u.searchParams.get("q");
+    queries.push(query);
+    if (mode === "mediaError") return new Response(null, { status: 503 });
+    return Response.json({
+      results:
+        mode === "story" && query === "VOO"
+          ? [
+              {
+                title: "VOO ETF inflows",
+                url: "https://example.org/story",
+                source: "example.org",
+                published_at: "20261224003000",
+              },
+            ]
+          : [],
+    });
+  });
+  async function run(state, i) {
+    mode = state;
+    await DB.prepare("DELETE FROM news_cache").run();
+    return publishNews(env, Date.parse("2026-12-24T01:00Z") + 301000 * i, {
+      manualUser: "u",
+      send: async () => "skipped",
+    });
+  }
+  const empty = await run("none", 0);
+  assert.deepEqual(queries, ["VOO", "Vanguard S&P 500 ETF"]);
+  assert.deepEqual(empty.failed, []);
+  assert.deepEqual(empty.details, [
+    { market: 1, id: "VOO", states: ["empty"] },
+  ]);
+  const story = await run("story", 1);
+  assert.equal(story.saved, 1);
+  assert.equal(story.partial, false);
+  for (const [i, state] of ["secError", "mediaError"].entries()) {
+    const result = await run(state, i + 2);
+    assert.deepEqual(result.failed, [1]);
+    assert.deepEqual(result.empty, []);
+  }
 });

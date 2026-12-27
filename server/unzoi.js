@@ -1,22 +1,29 @@
+export class UnzoiUnavailable extends Error {}
 const stamp = (ms) =>
   new Date(ms).toISOString().replace(/\D/g, "").slice(0, 14);
 const day = 86400000;
 
-export async function searchUnzoi(apiKey, query, time, match) {
+export async function searchUnzoi(apiKey, query, time, match, en) {
   const params = new URLSearchParams({
     q: query,
-    mode: "keyword",
-    hint_language: "zho,eng",
-    view: "compact",
-    limit: "100",
+    // Small keyword requests avoid upstream index errors. Enforce both time bounds below.
+    limit: "10",
+    ...(en ? { language: "eng" } : {}),
     from: stamp(time - day),
-    to: stamp(time),
   });
   const response = await fetch("https://api.unzoi.com/search?" + params, {
     headers: { "x-api-key": apiKey },
     redirect: "manual",
     signal: AbortSignal.timeout(10000),
+  }).catch(() => {
+    throw new UnzoiUnavailable("Unzoi network error");
   });
+  if (
+    response.status === 408 ||
+    response.status === 429 ||
+    response.status >= 500
+  )
+    throw new UnzoiUnavailable("Unzoi HTTP " + response.status);
   if (!response.ok) throw Error("Unzoi HTTP " + response.status);
   const data = await response.json();
   if (
@@ -25,7 +32,7 @@ export async function searchUnzoi(apiKey, query, time, match) {
     data.from_clamped ||
     (data.coverage && data.coverage !== "complete")
   )
-    throw Error("Incomplete Unzoi results");
+    throw new UnzoiUnavailable("Incomplete Unzoi results");
   const stories = [];
   let valid = 0;
   for (const row of data.results) {

@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { account } from "./auth";
 import { flushed } from "./storage";
 
 type Result = {
   status: "unconfigured" | "empty" | "cooldown" | "complete";
+  retryAfterMs?: number;
   saved: number;
   sent: number;
   missing: number[];
   failed: number[];
+  details?: { market: number; id: string; states: string[] }[];
+  summaryFailed?: boolean;
   empty: number[];
   partial: boolean;
   feedLimited?: boolean;
@@ -20,6 +23,30 @@ export function NewsRefresh({
   en: boolean;
   received: () => void;
 }) {
+  const key = "risklens:news-refresh:" + account?.id;
+  const [until, setUntil] = useState(() => {
+    try {
+      return Number(localStorage.getItem(key)) || 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.max(0, Math.ceil((until - now) / 1000));
+  const waiting = seconds > 0;
+  const countdown = [Math.floor(seconds / 60), seconds % 60]
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+  useEffect(() => {
+    if (!waiting) return;
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [waiting, until]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const t = (zh: string, english: string) => (en ? english : zh);
@@ -44,7 +71,41 @@ export function NewsRefresh({
       : ["", "美股", "加密", "台股"];
     const list = (ids: number[]) =>
       ids.map((m) => names[m]).join(en ? ", " : "、");
+    const details = result.details ?? [];
+    function symbols(state: string) {
+      return names
+        .flatMap((name, market) => {
+          const ids = details
+            .filter((d) => d.market === market && d.states.includes(state))
+            .map((d) => d.id);
+          return ids.length ? [name + " " + ids.join(en ? ", " : "、")] : [];
+        })
+        .join(en ? "; " : "、");
+    }
+    const empty = symbols("empty") || list(result.empty);
+    const unavailable = symbols("unavailable");
+    const failed = result.failed.filter(
+      (m) =>
+        !details.some(
+          (d) => d.market === m && d.states.includes("unavailable"),
+        ),
+    );
     return [
+      symbols("backup") &&
+        symbols("backup") +
+          t(" 已改用 GDELT 備援新聞。", " used GDELT backup news."),
+      symbols("incomplete") &&
+        symbols("incomplete") +
+          t(
+            " 部分來源無法取得，已保留可用內容。",
+            " has partial coverage. Available stories were saved.",
+          ),
+      unavailable &&
+        unavailable +
+          t(
+            " 無法取得新聞，請稍後再試。",
+            " news could not be retrieved. Try again later.",
+          ),
       result.saved > 0 &&
         t(
           "已新增 " + result.saved + " 則至推播紀錄。",
@@ -70,24 +131,29 @@ export function NewsRefresh({
           "今日 AI 摘要額度已用完，仍可閱讀新聞原文。",
           "Daily AI limit reached. Original articles remain available.",
         ),
-      result.partial &&
+      (result.summaryFailed ?? result.partial) &&
         !result.aiLimited &&
         !result.feedLimited &&
         t(
-          "部分來源或 AI 摘要暫時無法使用。",
-          "Some sources or AI summaries are unavailable.",
+          result.summaryFailed
+            ? "部分新聞暫時無法產生 AI 摘要。"
+            : "部分來源或 AI 摘要暫時無法使用。",
+          result.summaryFailed
+            ? "Some AI summaries are unavailable."
+            : "Some sources or AI summaries are unavailable.",
         ),
       result.missing.length > 0 &&
         list(result.missing) +
           t("尚未設定來源。", " sources are not configured."),
-      result.empty.length > 0 &&
-        list(result.empty) +
+      empty &&
+        empty +
+          " " +
           t(
             "近 24 小時查無相關新聞。",
-            " have no related news in the last 24 hours.",
+            "No related news in the last 24 hours.",
           ),
-      result.failed.length > 0 &&
-        list(result.failed) +
+      failed.length > 0 &&
+        list(failed) +
           t("取得失敗，請稍後再試。", " failed. Please try again later."),
     ]
       .filter(Boolean)
@@ -113,7 +179,22 @@ export function NewsRefresh({
       });
       if (!response.ok) throw Error();
       const result: Result = await response.json();
-      setMessage(describe(result));
+      if (result.retryAfterMs) {
+        const start = Date.now();
+        const deadline = start + result.retryAfterMs;
+        setNow(start);
+        setUntil(deadline);
+        try {
+          localStorage.setItem(key, String(deadline));
+        } catch {
+          /* In-memory countdown still works. */
+        }
+      }
+      setMessage(
+        result.status === "cooldown" && result.retryAfterMs
+          ? ""
+          : describe(result),
+      );
       if (result.saved) received();
     } catch {
       setMessage(
@@ -130,10 +211,16 @@ export function NewsRefresh({
     <>
       <div className="pref">
         <b>{t("訂閱新聞", "News")}</b>
-        <button className="pill" disabled={busy} onClick={refresh}>
+        <button
+          className="pill news-refresh"
+          disabled={busy || waiting}
+          onClick={refresh}
+        >
           {busy
             ? t("取得中…", "Fetching…")
-            : t("立即取得新聞", "Fetch news now")}
+            : waiting
+              ? t(countdown + " 後可取得", "Retry in " + countdown)
+              : t("立即取得新聞", "Fetch news now")}
         </button>
       </div>
       <small role="status">

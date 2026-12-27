@@ -1,3 +1,4 @@
+import { articleLanguage } from "../shared/news-language";
 import { NewsRefresh } from "./NewsRefresh";
 import { Subscriptions, type SubscriptionProps } from "./Subscriptions";
 import { pushApi, type NewsRecord, type PriceEvent } from "./push";
@@ -568,7 +569,9 @@ export function Inbox({
             t("台股開盤前個股訊息", "Taiwan premarket news"),
           ][market],
       body: !demo
-        ? preview
+        ? articleLanguage({ title: preview }) === (en ? "en" : "zh")
+          ? preview
+          : t("查看新聞紀錄", "View news digest")
         : [
             "",
             t(

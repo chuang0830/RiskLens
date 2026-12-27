@@ -616,6 +616,11 @@ form .danger {
   width: 100%;
   margin-bottom: 16px;
 }
+.news-refresh:disabled {
+  background: var(--bg);
+  color: var(--dim);
+  cursor: not-allowed;
+}
 .settings .primary:disabled {
   opacity: 0.55;
 }

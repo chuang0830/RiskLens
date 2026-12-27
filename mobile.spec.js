@@ -1339,12 +1339,20 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
           name: "台積電",
           articles: [
             {
+              provider: "unzoi",
+              language: "zho",
               title: "公告",
               published: time,
               source: "報社",
               url: "https://news.google.com/rss/articles/example",
               tone: 0,
               summary: "公司發布公告。",
+            },
+            {
+              title: "English headline",
+              language: "eng",
+              source: "Example",
+              published: time,
             },
           ],
           position: {
@@ -1356,6 +1364,7 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
           },
         },
         { id: "2454", name: "聯發科", articles: [], unavailable: true },
+        { id: "2317", name: "鴻海", articles: [] },
       ],
     }),
   );
@@ -1363,7 +1372,14 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
   await expect(p.locator(".detail dl")).toHaveCount(1);
   await expect(p.locator(".detail dl")).toContainText("+20.00%");
   await expect(p.locator(".detail article")).toContainText("公司發布公告。");
-  await expect(p.locator(".detail")).toContainText("新聞來源暫時無法使用");
+  await expect(p.locator(".detail article")).toContainText("AI 摘要");
+  await expect(p.getByText("English headline")).toHaveCount(0);
+  await expect(
+    p.locator(".detail section").filter({ hasText: "2454" }),
+  ).toContainText("整理當下無法取得新聞");
+  await expect(
+    p.locator(".detail section").filter({ hasText: "2317" }),
+  ).toContainText("近 24 小時查無相關新聞");
   await expect(p.locator(".detail nav button")).toHaveCount(1);
   await expect(p.locator(".detail a")).toHaveAttribute(
     "href",
@@ -1432,7 +1448,19 @@ test("manual news refresh shows source and delivery status", async ({
           empty: [],
           aiLimited: true,
         },
-        { status: "cooldown" },
+        {
+          status: "complete",
+          saved: 0,
+          sent: 0,
+          failed: [3],
+          empty: [],
+          missing: [],
+          details: [
+            { market: 3, id: "2330", states: ["unavailable"] },
+            { market: 3, id: "2317", states: ["empty"] },
+          ],
+        },
+        { status: "cooldown", retryAfterMs: 300000 },
       ][count++],
     }),
   );
@@ -1448,7 +1476,19 @@ test("manual news refresh shows source and delivery status", async ({
   await refresh.click();
   await expect(p.getByText(/今日 AI 摘要額度已用完/)).toBeVisible();
   await refresh.click();
-  await expect(p.getByText(/請稍後再試。/).first()).toBeVisible();
+  await expect(p.getByText(/台股 2330 無法取得新聞/)).toBeVisible();
+  await p.clock.install();
+  await expect(p.getByText(/台股 2317 近 24 小時查無相關新聞/)).toBeVisible();
+  await refresh.click();
+  await expect(
+    p.getByRole("button", { name: "05:00 後可取得" }),
+  ).toBeDisabled();
+  await p.clock.fastForward(61000);
+  await expect(
+    p.getByRole("button", { name: "03:59 後可取得" }),
+  ).toBeDisabled();
+  await p.clock.fastForward(239000);
+  await expect(refresh).toBeEnabled();
   await p.getByRole("switch", { name: "個股訊息" }).click();
   await expect(refresh).toHaveCount(0);
 });

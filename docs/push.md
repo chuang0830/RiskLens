@@ -67,7 +67,7 @@ Cloudflare 部署 token 需要能管理此帳號的 Pages、Workers Scripts 和 
 - 每帳號五分鐘一次，所有市場都未設定來源或沒有訂閱時不占用次數。沒有相關新聞的市場不建立手動紀錄。
 - 只有推播服務接受請求時才會顯示接受筆數，實際收件仍須在手機確認。即使沒有裝置，仍可查看已儲存的新聞。
 - 正式站需要 Pages 的 MONITOR 服務綁定、Worker 端的授權來源、AI 和既有推播設定。未設定來源時不會自動改用示範內容。
-- 本機 Vite 可從 `.env.local` 讀取各市場的 `NEWS_RSS_*` 來源，需重新啟動開發伺服器。本機亦可設定 `NEWS_SEC_CONTACT`。本機手動取得未綁定遠端 AI。體驗模式僅顯示操作提示。
+- 本機 Vite 可從 `.env.local` 讀取各市場的 `NEWS_RSS_*` 來源，需重新啟動開發伺服器。本機亦可設定 `NEWS_SEC_CONTACT`。本機手動取得預設不呼叫 AI。登入 Wrangler 並設定 NEWS_LOCAL_AI=true 後重啟 Vite，可用遠端 Workers AI。本機每日上限 30 批，與正式站分開計次，共用帳號額度。體驗模式僅顯示操作提示。
 
 ### 新聞快取與用量
 
@@ -95,7 +95,13 @@ AI 呼叫次數與實際 Neurons 不等價。此上限不涵蓋獨立測試腳�
 - 台股按市場共用 [臺灣證券交易所上市公司每日重大訊息](https://data.gov.tw/dataset/18415) 與 [證券櫃檯買賣中心上櫃公司每日重大訊息](https://data.gov.tw/dataset/18418)，依[政府資料開放授權條款第 1 版](https://data.gov.tw/licenses)提供。每市場快取一小時。公告依台北發言時間篩選，批次更新可能延遲。連結指向資料集。
 - 美股使用 [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)。依 [SEC 存取規範](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)，在本機 .env.local 設定 `NEWS_SEC_CONTACT` 為可公開聯絡的信箱。正式站執行 `npx wrangler secret put NEWS_SEC_CONTACT --config wrangler.monitor.json` 後依提示輸入。信箱只用於 SEC 的 User-Agent。未設定信箱時停用 SEC。
 - SEC 代號表共用一天，申報搜尋每檔快取一小時。每次外部查詢都計入新聞額度。僅收錄 8-K、6-K、10-Q、10-K、20-F、40-F、N-CSR、N-CSRS 及其修訂，以受理時間為準。部分 ETF 無對應代號。摘要只使用申報標題資訊。
-- 每檔限最近 24 小時最多三筆，不補舊資料。預設模式下 BTC 使用 [Bitcoin Optech](https://bitcoinops.org/feed.xml) 技術週報，其他加密貨幣需提供經授權的 RSS。只保留英文週報標題、簡介和原文連結，排除 Podcast。只查到舊週報時不發空白推播。[授權](https://github.com/bitcoinops/bitcoinops.github.io/blob/master/LICENSE.txt) 隨網站提供。GDELT 測試遇到 HTTP 429，尚未啟用。
+- 每檔限最近 24 小時最多三筆，不補舊資料。預設模式下 BTC 使用 [Bitcoin Optech](https://bitcoinops.org/feed.xml) 技術週報，其他加密貨幣需提供經授權的 RSS。只保留英文週報標題、簡介和原文連結，排除 Podcast。只查到舊週報時不發空白推播。[授權](https://github.com/bitcoinops/bitcoinops.github.io/blob/master/LICENSE.txt) 隨網站提供。GDELT 曾出現 HTTP 429，正式環境預設關閉。
+
+## 新聞查詢狀態與備援
+
+- 若同時設定 Unzoi 和 `NEWS_GDELT=true`，當 Unzoi 連線失敗、回傳 408、429、5xx 或索引結果不完整且無可用資料，嘗試 GDELT。若主來源正常回傳零篇、授權失敗或應用程式額度已用完，不會因此啟動備援。
+- 依標的區分「近 24 小時查無相關新聞」與「無法取得新聞」。前者代表已成功查詢但篩選後沒有合適內容。主來源故障且備援沒有可用文章時，不推斷為查無新聞。若仍有官方公告則保留內容並標示部分來源無法取得。
+- 手動查詢另行顯示備援、額度、摘要、儲存與推播服務狀態。歷史推播內容呈現整理當下的查詢結果。
 
 ## GDELT 媒體索引（實驗功能）
 
@@ -108,13 +114,13 @@ AI 呼叫次數與實際 Neurons 不等價。此上限不涵蓋獨立測試腳�
 ## Unzoi 媒體搜尋（選用）
 
 1. 在 [Unzoi 控制台](https://console.unzoi.com/) 取得金鑰，寫入本機 `.env.local` 的 `NEWS_UNZOI_KEY`，不要加 VITE 前綴或提交金鑰。重新啟動 Vite。
-2. 執行 `sh scripts/with-node.sh node --import tsx scripts/check-unzoi.js`。這會直接查台積電、Tesla、Bitcoin，最多送四次關鍵字查詢，使用服務額度，不經 D1、不呼叫 AI、不送推播。每檔只輸出近 24 小時符合標題的篇數與媒體，不代表每天都能取得三篇。
+2. 執行 `sh scripts/with-node.sh node --import tsx scripts/check-unzoi.js`。這會直接查台積電、Tesla、Bitcoin，最多送六次關鍵字查詢，使用服務額度，不經 D1、不呼叫 AI、不送推播。每檔只輸出近 24 小時符合標題的篇數與媒體，不代表每天都能取得三篇。
 3. 確認實際相關性及[使用條款](https://www.unzoi.com/legal/terms/)後，正式環境可使用 `npx wrangler secret put NEWS_UNZOI_KEY --config wrangler.monitor.json`。移除金鑰即停止新的 Unzoi 查詢。自動排程仍由 NEWS_ENABLED 控制。
 
-指定市場 RSS 優先。其他市場以 Unzoi 補足公告或週報，優先於 GDELT。以 [API 規格](https://api.unzoi.com/openapi.json)的 keyword 模式取得一頁，台股優先使用中文名稱，台積電不足三篇時再查 TSMC。指定 zho、eng 作為搜尋語言提示，每個關鍵字各用一次查詢，沿用共用快取和每日 25 次來源總上限。應用本身的查詢每月最多 775 次（31 天），手動執行檢查腳本或其他環境另計。請核對[方案額度](https://www.unzoi.com/free-news-api/)。
+指定市場 RSS 優先。其他市場以 Unzoi 補足公告或週報，優先於 GDELT。以 [API 規格](https://api.unzoi.com/openapi.json)的 keyword 模式取得一頁，台股優先使用中文名稱，台積電不足三篇時再查 TSMC。美股 ETF（如 VOO）先查代號，再視需要補查基金名稱。SEC 代號表成功回傳但未收錄該基金時，依媒體查詢結果判斷是否有新聞。每個關鍵字查詢一次、最多 10 筆候選，傳 q、limit、from，英文另傳 language=eng。後端再排除超過 24 小時或未來的報導，沿用共用快取和每日 25 次來源總上限。應用本身的查詢每月最多 775 次（31 天），手動執行檢查腳本或其他環境另計。請核對[方案額度](https://www.unzoi.com/free-news-api/)。
 
-保留出版來源與原文連結，推播紀錄預覽以標的代號代替媒體標題。Unzoi 結果不進入 Workers AI 或摘要快取。收到撤稿要求時須同步清理相關快取和歷史快照。
+保留出版來源與原文連結，推播紀錄預覽以標的代號代替媒體標題。Unzoi 僅送公開標題至 Workers AI，摘要按語言快取。收到撤稿要求時須同步清理相關快取和歷史快照。
 
 新聞先依標題判斷投資相關性，同級再依時間排序。優先保留官方公告、財報、產能及 ETF 資金動向。以事件識別碼、標題、原文網址及地方設廠議題去重。略過可辨識的贊助網址、教學及無關比較，最多三篇。標題規則無法保證識別所有事件，也不代表新聞已經查證。
 
-Unzoi 以每個關鍵字共用一份候選清單，各帳號在去重與取前三篇前依介面語言排序。中文帳號優先中文，不足再補英文，英文帳號順序相反。排除其他已識別語言。來源缺少語言標記時用標題文字推測，可能誤判。原文不翻譯，已儲存的通知維持當時內容。
+Unzoi 依關鍵字及語言共用候選清單。僅顯示符合介面語言的報導，不以其他語言補足。缺少語言標記時以標題推測，可能誤判。切換語言後請重新取得新聞，舊紀錄不回填摘要。

@@ -184,7 +184,7 @@ export async function officialNews(env, m, symbol, time, shared) {
   );
   if (result.limited) return result;
   const cik = result.data[ticker(symbol)];
-  if (!cik) throw Error("No SEC issuer");
+  if (!cik) return { unsupported: true, limited: false, articles: [] };
   return cachedFeed(env, m, symbol, "sec:" + cik, time, async () =>
     latest(
       filings(

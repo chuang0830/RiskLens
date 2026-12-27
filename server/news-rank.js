@@ -22,15 +22,3 @@ export function projectKey(title) {
   if (county && /tax (deals?|breaks?)|project|plant|fab\b/i.test(title))
     return county[1] + "-project";
 }
-
-// Unzoi uses ISO 639-3. Fall back to headline script for missing metadata.
-export function articleLanguage({ language, title }) {
-  const code = language?.toLowerCase().split(/[-_]/)[0];
-  if (["zh", "zho", "chi", "cmn", "yue"].includes(code)) return "zh";
-  if (["en", "eng"].includes(code)) return "en";
-  if (code && code !== "und") return "other";
-  if (/[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(title))
-    return "other";
-  if (/\p{Script=Han}/u.test(title)) return "zh";
-  return /[a-zA-Z]/.test(title) ? "en" : "other";
-}
