@@ -60,7 +60,7 @@ export function parseOptech(xml, time) {
 export function optech(env, time) {
   return cachedFeed(env, 2, "BTC", endpoint, time, async () => {
     const response = await fetch(endpoint, {
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw Error("Optech unavailable");

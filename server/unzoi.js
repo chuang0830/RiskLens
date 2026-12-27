@@ -14,7 +14,7 @@ export async function searchUnzoi(apiKey, query, time, match) {
   });
   const response = await fetch("https://api.unzoi.com/search?" + params, {
     headers: { "x-api-key": apiKey },
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw Error("Unzoi HTTP " + response.status);

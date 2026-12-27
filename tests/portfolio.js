@@ -1162,7 +1162,7 @@ test("Unzoi keyword coverage, attribution and AI isolation across cache hits", a
     const u = new URL(url);
     assert.equal(u.origin + u.pathname, "https://api.unzoi.com/search");
     assert.equal(opts.headers["x-api-key"], "fake-key");
-    assert.equal(opts.redirect, "error");
+    assert.equal(opts.redirect, "manual");
     assert.equal(u.searchParams.get("from"), "20261223010000");
     assert.equal(u.searchParams.get("to"), "20261224010000");
     assert.equal(u.searchParams.get("mode"), "keyword");
@@ -1381,4 +1381,42 @@ test("Unzoi ranks per account after shared cache, excluding third languages", as
     "Tesla 工廠",
   ]);
   assert.equal(calls, 1);
+});
+
+test("news providers reject redirects without forwarding credentials", async (t) => {
+  const { searchUnzoi } = await import("../server/unzoi.js");
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const env = { DB: proxy.env.DB };
+  const { officialNews } = await import("../server/official-news.js");
+  const { optech } = await import("../server/optech.js");
+  const { mediaBatch } = await import("../server/news.js");
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push([new URL(url).hostname, init.redirect]);
+    return Response.redirect("https://example.org/other", 302);
+  });
+  const now = Date.now();
+  await assert.rejects(
+    searchUnzoi("test", "TSMC", now, () => true),
+    /HTTP 302/,
+  );
+  await assert.rejects(
+    officialNews(env, 3, "2330", now, (_, load) => load()),
+    /Public data unavailable/,
+  );
+  await assert.rejects(optech(env, now), /Optech unavailable/);
+  assert.equal(
+    (await mediaBatch(env, ["2:BTC"], now)).get("2:BTC").unavailable,
+    true,
+  );
+  assert.deepEqual(
+    requests,
+    [
+      "api.unzoi.com",
+      "openapi.twse.com.tw",
+      "bitcoinops.org",
+      "api.gdeltproject.org",
+    ].map((host) => [host, "manual"]),
+  );
 });

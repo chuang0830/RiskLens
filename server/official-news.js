@@ -14,7 +14,7 @@ export function hasOfficial(env, m) {
 async function read(url, headers) {
   const response = await fetch(url, {
     headers,
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw Error("Public data unavailable");

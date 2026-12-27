@@ -369,7 +369,7 @@ export async function mediaBatch(env, keys, time) {
       });
       const response = await fetch(
         "https://api.gdeltproject.org/api/v2/doc/doc?" + params,
-        { redirect: "error", signal: AbortSignal.timeout(10000) },
+        { redirect: "manual", signal: AbortSignal.timeout(10000) },
       );
       if (response.status === 429) {
         const wait = Number(response.headers.get("Retry-After"));
