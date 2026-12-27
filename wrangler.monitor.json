@@ -10,7 +10,11 @@
     }
   ],
   "ai": { "binding": "AI" },
-  "vars": { "NEWS_ENABLED": "false" },
+  "vars": {
+    "NEWS_ENABLED": "true",
+    "NEWS_FEED_LIMIT": "25",
+    "NEWS_AI_LIMIT": "30"
+  },
   "triggers": { "crons": ["*/5 * * * *"] },
   "workers_dev": false,
   "preview_urls": false

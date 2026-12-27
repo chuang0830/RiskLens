@@ -1,3 +1,4 @@
+import { NewsRefresh } from "./NewsRefresh";
 import { Subscriptions, type SubscriptionProps } from "./Subscriptions";
 import { pushApi, type NewsRecord, type PriceEvent } from "./push";
 import { portfolio, savePrefs, logout } from "./storage";
@@ -317,13 +318,14 @@ export function Preferences({
             ) : (
               <small>
                 {t(
-                  "與所選市場合併一則，休市日同一時間單獨發送加密摘要。",
-                  "One combined digest. Crypto only on market holidays.",
+                  "依所選市場的交易日和時間另發一則加密摘要。",
+                  "A separate crypto digest follows the selected market’s trading days and time.",
                 )}
               </small>
             )}
           </div>
         )}
+        {p.news && <NewsRefresh en={p.en} received={test} />}
         <Row title={t("測試通知", "Test notification")}>
           <button
             className="pill"
@@ -541,24 +543,30 @@ export function Inbox({
       ? [3, 2, 1].map((market) => ({
           market,
           id: "demo-" + market,
+          batch: null,
           time: Date.parse(
             market === 1 ? "2026-12-15T14:00Z" : "2026-12-16T00:30Z",
           ),
           preview: "",
         }))
       : digests
-    ).map(({ market, id, time, preview }) => ({
+    ).map(({ market, id, time, preview, batch }) => ({
+      batch,
       id,
       market,
       iso: new Date(time).toISOString(),
       kind: "news" as const,
       type: 2,
-      title: [
-        "",
-        t("美股開盤前個股訊息", "US premarket news"),
-        t("加密貨幣每日訊息", "Daily crypto news"),
-        t("台股開盤前個股訊息", "Taiwan premarket news"),
-      ][market],
+      title: batch
+        ? (en
+            ? ["", "US stock news", "Crypto news", "Taiwan stock news"]
+            : ["", "美股訂閱新聞", "加密貨幣訂閱新聞", "台股訂閱新聞"])[market]
+        : [
+            "",
+            t("美股開盤前個股訊息", "US premarket news"),
+            t("加密貨幣每日訊息", "Daily crypto news"),
+            t("台股開盤前個股訊息", "Taiwan premarket news"),
+          ][market],
       body: !demo
         ? preview
         : [
@@ -650,7 +658,10 @@ export function Inbox({
                   : feed.find(
                       (row) =>
                         row.kind === "news" &&
-                        (demo || row.date === a.date) &&
+                        (demo ||
+                          (a.batch
+                            ? row.batch === a.batch
+                            : !row.batch && row.date === a.date)) &&
                         row.market === m,
                     ),
               )

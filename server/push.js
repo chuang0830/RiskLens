@@ -24,6 +24,12 @@ export function validEndpoint(endpoint) {
   }
 }
 export function notificationBody(side, en, details) {
+  if (side === "news" && details.manual)
+    return (
+      en
+        ? ["", "US stock news", "Crypto news", "Taiwan stock news"]
+        : ["", "美股訂閱新聞", "加密貨幣訂閱新聞", "台股訂閱新聞"]
+    )[details.market];
   if (side === "news")
     return (
       en

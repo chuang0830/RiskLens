@@ -1,4 +1,4 @@
-import { publishNews } from "./news.js";
+import { manualNews, publishNews } from "./news.js";
 import Decimal from "decimal.js";
 import {
   createWindowReader,
@@ -104,7 +104,11 @@ export async function monitor(env, time, read = createWindowReader(env)) {
   if (failures) console.warn("Unavailable alert windows", failures);
 }
 export default {
-  fetch: testPush,
+  fetch(request, env) {
+    return request.url === "https://monitor.internal/news"
+      ? manualNews(request, env)
+      : testPush(request, env);
+  },
   async scheduled(event, env) {
     // Give time-sensitive price alerts first use of the Worker request budget.
     await monitor(env, event.scheduledTime);

@@ -48,11 +48,73 @@ Cloudflare 部署 token 需要能管理此帳號的 Pages、Workers Scripts 和 
 
 ## 新聞推播設定
 
-`wrangler.monitor.json` 的 `NEWS_ENABLED` 預設為字串 `"false"`，不影響原有價格通知。正式啟用前先套用 D1 遷移 0013–0015，確認 Worker 可使用 AI 綁定、VAPID 和 D1。確認費用與來源使用條件後，將旗標改成 `"true"` 並部署 Worker。關閉時改回 `"false"` 再部署。旗標影響所有帳號。
+`wrangler.monitor.json` 的 `NEWS_ENABLED` 已設定為字串 `"true"`。推送 main 後，CI 先套用 D1 遷移再部署 Worker。排程依各帳號的訂閱和通知設定執行。暫停時改回 `"false"` 再部署，不影響價格通知及手動取得新聞。正式環境需配置 VAPID、D1、AI、NEWS_SEC_CONTACT 及 NEWS_UNZOI_KEY。
 
 - 首次新增持倉會自動訂閱。既有持倉不回填。使用者可以從個股訂閱調整，或在通知設定關閉個股訊息。
 - 排程先執行價格監控。台股在台北時間 08:30、美股在紐約時間 09:00 執行，沿用交易日曆。加密貨幣跟隨選定市場的交易日，或按帳號最近儲存的時區每日執行。每日時間以接下來第一個五分鐘刻度為準，例如 08:28 會在 08:30 執行。
-- Google 新聞 RSS 查詢只使用公開標的資訊。每檔取近 24 小時最多三篇，依標題和網址去重。連結經 Google 新聞前往原文。同批相同標的共用查詢與報價，相同語言共用摘要。
-- Workers AI 使用 [Llama 3.3 70B](https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/)，只傳新聞標題，不傳帳號、持倉或成本。AI 失敗仍保留新聞及連結，行情查詢失敗則不顯示現價與價差。需實測模型回應、額度及 RSS 在 Worker 的可用性。
-- 每個帳號、每個市場、每個排程日期只建立一則紀錄。推播只帶市場標題與紀錄 ID。通知中心列出最近 30 則新聞，點開時依帳號讀取歷史快照。資料庫尚未設定清除期限。
+- 可在 Worker 設定已授權的 RSS 2.0 來源，優先於下列官方資料。美股、台股和加密貨幣分別使用 `NEWS_RSS_US`、`NEWS_RSS_TW`、`NEWS_RSS_CRYPTO`，每個值是包含 `{symbol}` 的固定 HTTPS 網址，例如 `https://publisher.example/rss/us/{symbol}`。含金鑰的網址只放在 Worker Secret。沒有 RSS 或可用官方來源的市場會跳過，不發空白推播。
+- 每筆需有標題、HTTPS 原文連結及發布時間。以訂閱代號或名稱比對標題，取近 24 小時最多三篇，依標題和網址去重。同批相同標的共用查詢與報價，相同語言共用摘要。標題未提到標的的報導可能被略過。
+- 啟用前確認供應商授權涵蓋自動查詢、標題摘要、推播與快照保存。[Google 新聞爬取規則](https://news.google.com/robots.txt) 沒有開放一般自動用戶端抓取 RSS，依 [Google 服務條款](https://policies.google.com/terms?hl=zh-TW) 不預設使用該來源。
+- Workers AI 使用 [Llama 3.3 70B](https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/)，只傳新聞標題，不傳帳號、持倉或成本。AI 失敗仍保留新聞及連結，行情查詢失敗則不顯示現價與價差。部署前以正式來源確認相關性、帳號配額與每批成本。
+- 使用 `sh scripts/with-node.sh node_modules/.bin/tsx scripts/check-news-ai.js` 重測 [Cloudflare 結構化輸出](https://developers.cloudflare.com/workers-ai/features/json-mode/)。這會消耗真實 AI 額度，僅傳三則虛構標題，各測一次中英文，不使用正式 D1。首輪成功測試中文約 16.39 Neurons，英文約 15.95 Neurons。實際用量隨輸出長度變動，請核對 [計費說明](https://developers.cloudflare.com/workers-ai/platform/pricing/) 與帳號儀表板。
+- 自動排程每個帳號、每個市場、每個排程日期只建立一則紀錄。推播只帶市場標題與紀錄 ID。通知中心列出最近 30 則新聞，點開時依帳號讀取歷史快照。資料庫尚未設定清除期限。
 - 上線驗收時確認兩個測試帳號只看到自己的訂閱，在手機點開推播後以同一筆推播紀錄核對。檢查 `news_digests.delivery`，其中 `sent` 只代表推播服務接受請求。
+
+### 立即取得新聞
+
+登入並開啟「設定 → 通知設定 → 個股訊息」，在「推播紀錄 → 個股訂閱」選擇標的。按「立即取得新聞」只查詢本帳號，依市場寫入推播紀錄並通知此帳號已訂閱推播的裝置。手動結果依批次分頁，不占用當天的自動排程。
+
+- 每帳號五分鐘一次，所有市場都未設定來源或沒有訂閱時不占用次數。沒有相關新聞的市場不建立手動紀錄。
+- 只有推播服務接受請求時才會顯示接受筆數，實際收件仍須在手機確認。即使沒有裝置，仍可查看已儲存的新聞。
+- 正式站需要 Pages 的 MONITOR 服務綁定、Worker 端的授權來源、AI 和既有推播設定。未設定來源時不會自動改用示範內容。
+- 本機 Vite 可從 `.env.local` 讀取各市場的 `NEWS_RSS_*` 來源，需重新啟動開發伺服器。本機亦可設定 `NEWS_SEC_CONTACT`。本機手動取得未綁定遠端 AI。體驗模式僅顯示操作提示。
+
+### 新聞快取與用量
+
+手動取得和自動排程共用 D1。使用者的持倉、訂閱清單及推播紀錄不寫入共用快取。
+
+| 資料                 | 共用條件                 | 有效時間                               |
+| -------------------- | ------------------------ | -------------------------------------- |
+| 新聞清單（含空結果） | 同一市場、代號和來源設定 | 1 小時，顯示時仍排除超過 24 小時的新聞 |
+| AI 摘要與情緒        | 相同標題及語言           | 24 小時，原文連結沿用各自報導          |
+
+每天 UTC 00:00（台北 08:00）起算。所有帳號及市場合計，預設每天最多查詢新聞來源 25 次（`NEWS_FEED_LIMIT`）、呼叫 AI 30 批（`NEWS_AI_LIMIT`）。這是應用程式自行設定的上限。正式環境由 `wrangler.monitor.json` 設定，本機由 `.env.local` 設定。設為 0 可停止該類新請求，已快取內容仍可使用。
+
+呼叫前會原子扣額，失敗也計次。新聞額度耗盡時，沒有可用資料的市場會跳過，歷史訊息不變。AI 額度耗盡時，保留標題、來源、原文連結和已快取的摘要。價格監控不使用上述兩項額度。
+
+在 D1 執行下列查詢可查看最近的每日用量。
+
+```sql
+SELECT utc_day, kind, calls FROM news_usage ORDER BY utc_day DESC, kind LIMIT 14;
+```
+
+AI 呼叫次數與實際 Neurons 不等價。此上限不涵蓋獨立測試腳本、其他服務或同帳號的其他 Worker。啟用前需確認帳號方案及供應商的限額與重設時間，避免超額費用。
+
+## 官方公告來源
+
+- 台股按市場共用 [臺灣證券交易所上市公司每日重大訊息](https://data.gov.tw/dataset/18415) 與 [證券櫃檯買賣中心上櫃公司每日重大訊息](https://data.gov.tw/dataset/18418)，依[政府資料開放授權條款第 1 版](https://data.gov.tw/licenses)提供。每市場快取一小時。公告依台北發言時間篩選，批次更新可能延遲。連結指向資料集。
+- 美股使用 [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)。依 [SEC 存取規範](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)，在本機 .env.local 設定 `NEWS_SEC_CONTACT` 為可公開聯絡的信箱。正式站執行 `npx wrangler secret put NEWS_SEC_CONTACT --config wrangler.monitor.json` 後依提示輸入。信箱只用於 SEC 的 User-Agent。未設定信箱時停用 SEC。
+- SEC 代號表共用一天，申報搜尋每檔快取一小時。每次外部查詢都計入新聞額度。僅收錄 8-K、6-K、10-Q、10-K、20-F、40-F、N-CSR、N-CSRS 及其修訂，以受理時間為準。部分 ETF 無對應代號。摘要只使用申報標題資訊。
+- 每檔限最近 24 小時最多三筆，不補舊資料。預設模式下 BTC 使用 [Bitcoin Optech](https://bitcoinops.org/feed.xml) 技術週報，其他加密貨幣需提供經授權的 RSS。只保留英文週報標題、簡介和原文連結，排除 Podcast。只查到舊週報時不發空白推播。[授權](https://github.com/bitcoinops/bitcoinops.github.io/blob/master/LICENSE.txt) 隨網站提供。GDELT 測試遇到 HTTP 429，尚未啟用。
+
+## GDELT 媒體索引（實驗功能）
+
+本機可在 `.env.local` 設 `NEWS_GDELT=true` 後重啟 Vite，透過「立即取得新聞」測試。預設關閉。正式啟用前需確認實際資料品質、延遲、發布方授權與限流。參考 [DOC API](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) 和 [GDELT 署名要求](https://gdeltproject.org/about.html)。
+
+- 指定 RSS 的市場沿用 RSS。其他市場以 GDELT 補充官方公告，加密貨幣可以單獨使用 GDELT。查詢只傳入公開代號與名稱，不傳帳號和持倉數量。每批最多 10 檔，從最多 100 筆結果按標題比對，熱門標的可能排擠其他標的。每檔至多保留 3 則。
+- 畫面標示 GDELT 收錄時間。這是索引時間，可能晚於發布時間。僅使用標題和連結，不下載新聞內文。
+- 每檔分開快取一小時，跨帳號共用。所有帳號合計每 15 秒最多送出一批，HTTP 429 後至少暫停 15 分鐘。冷卻期間跳過未快取的新查詢，不排隊重試，仍可讀取已快取結果和官方公告。大量同時到期的訂閱可能僅有首批取得媒體結果。
+
+## Unzoi 媒體搜尋（選用）
+
+1. 在 [Unzoi 控制台](https://console.unzoi.com/) 取得金鑰，寫入本機 `.env.local` 的 `NEWS_UNZOI_KEY`，不要加 VITE 前綴或提交金鑰。重新啟動 Vite。
+2. 執行 `sh scripts/with-node.sh node --import tsx scripts/check-unzoi.js`。這會直接查台積電、Tesla、Bitcoin，最多送四次關鍵字查詢，使用服務額度，不經 D1、不呼叫 AI、不送推播。每檔只輸出近 24 小時符合標題的篇數與媒體，不代表每天都能取得三篇。
+3. 確認實際相關性及[使用條款](https://www.unzoi.com/legal/terms/)後，正式環境可使用 `npx wrangler secret put NEWS_UNZOI_KEY --config wrangler.monitor.json`。移除金鑰即停止新的 Unzoi 查詢。自動排程仍由 NEWS_ENABLED 控制。
+
+指定市場 RSS 優先。其他市場以 Unzoi 補足公告或週報，優先於 GDELT。以 [API 規格](https://api.unzoi.com/openapi.json)的 keyword 模式取得一頁，台股優先使用中文名稱，台積電不足三篇時再查 TSMC。指定 zho、eng 作為搜尋語言提示，每個關鍵字各用一次查詢，沿用共用快取和每日 25 次來源總上限。應用本身的查詢每月最多 775 次（31 天），手動執行檢查腳本或其他環境另計。請核對[方案額度](https://www.unzoi.com/free-news-api/)。
+
+保留出版來源與原文連結，推播紀錄預覽以標的代號代替媒體標題。Unzoi 結果不進入 Workers AI 或摘要快取。收到撤稿要求時須同步清理相關快取和歷史快照。
+
+新聞先依標題判斷投資相關性，同級再依時間排序。優先保留官方公告、財報、產能及 ETF 資金動向。以事件識別碼、標題、原文網址及地方設廠議題去重。略過可辨識的贊助網址、教學及無關比較，最多三篇。標題規則無法保證識別所有事件，也不代表新聞已經查證。
+
+Unzoi 以每個關鍵字共用一份候選清單，各帳號在去重與取前三篇前依介面語言排序。中文帳號優先中文，不足再補英文，英文帳號順序相反。排除其他已識別語言。來源缺少語言標記時用標題文字推測，可能誤判。原文不翻譯，已儲存的通知維持當時內容。

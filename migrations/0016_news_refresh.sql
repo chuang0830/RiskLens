@@ -1,0 +1,4 @@
+CREATE TABLE news_refresh (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  requested_at INTEGER NOT NULL
+) STRICT;

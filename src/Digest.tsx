@@ -43,6 +43,8 @@ import { account } from "./auth";
 type Article = {
   title: string;
   source: string;
+  indexed?: boolean;
+  provider?: "unzoi";
   published: number;
   url?: string;
   summary?: string;
@@ -221,22 +223,45 @@ export function Digest({
               </aside>
             )}
             {h.articles.map(
-              ({ title, summary, tone, source, published, url }) => {
+              ({
+                title,
+                summary,
+                tone,
+                source,
+                published,
+                url,
+                indexed,
+                provider,
+              }) => {
                 const { date, time } = local(
                   new Date(published).toISOString(),
                   zone,
                 );
                 return (
-                  <article key={url ?? title}>
+                  <article key={JSON.stringify([url, title, published])}>
                     <h4>{title}</h4>
                     <div className="digest-source">
                       {source} ·{" "}
+                      {indexed && (
+                        <>
+                          <a
+                            href="https://www.gdeltproject.org/"
+                            style={{ color: "inherit" }}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            GDELT Project
+                          </a>{" "}
+                          {t("收錄於", "indexed")}{" "}
+                        </>
+                      )}
                       <time>
                         {date} {time}
                       </time>{" "}
                       ({zoneName(zone, en)})
                     </div>
-                    {summary && tone !== undefined ? (
+                    {provider === "unzoi" ? null : summary &&
+                      tone !== undefined ? (
                       <>
                         <b>{t("AI 摘要", "AI summary")}</b>{" "}
                         <span
@@ -262,14 +287,16 @@ export function Digest({
                         {t("AI 摘要暫時無法使用", "AI summary unavailable")}
                       </div>
                     )}
-                    {url?.startsWith("https://news.google.com/") && (
+                    {url?.startsWith("https://") && (
                       <a
                         style={{ color: "inherit" }}
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {t("原文連結 ↗", "Read article ↗")}
+                        {url.startsWith("https://data.gov.tw/dataset/")
+                          ? t("公告資料來源 ↗", "Announcement dataset ↗")
+                          : t("原文連結 ↗", "Read article ↗")}
                       </a>
                     )}
                   </article>

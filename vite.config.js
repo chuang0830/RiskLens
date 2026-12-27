@@ -1,3 +1,4 @@
+import { manualNews } from "./server/news.js";
 import { version } from "./package.json";
 import { testPush } from "./server/push.js";
 import { onRequest as push } from "./functions/api/v1/push.js";
@@ -29,6 +30,7 @@ function allowedDevHost({ headers, socket }) {
 }
 
 export default defineConfig(({ mode }) => {
+  const rss = loadEnv(mode, process.cwd(), "NEWS_");
   const vapid = loadEnv(mode, process.cwd(), "VAPID_");
   const { VAPID_PUBLIC_KEY } = vapid;
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
@@ -109,15 +111,23 @@ export default defineConfig(({ mode }) => {
                   GOOGLE_CLIENT_ID,
                   VAPID_PUBLIC_KEY,
                   MONITOR:
-                    handler === push &&
-                    vapid.VAPID_PRIVATE_KEY &&
-                    vapid.VAPID_SUBJECT
+                    handler === push
                       ? {
-                          fetch: async (request) =>
-                            testPush(request, {
+                          fetch: async (request) => {
+                            const bindings = {
+                              ...rss,
                               ...vapid,
                               DB: (await (proxy ??= getPlatformProxy())).env.DB,
-                            }),
+                            };
+                            if (request.url === "https://monitor.internal/news")
+                              return manualNews(request, bindings);
+                            if (
+                              !vapid.VAPID_PRIVATE_KEY ||
+                              !vapid.VAPID_SUBJECT
+                            )
+                              return new Response(null, { status: 503 });
+                            return testPush(request, bindings);
+                          },
                         }
                       : undefined,
                   DB:

@@ -31,6 +31,16 @@ export async function onRequest({ env, request }) {
     .bind("google:" + identity.id)
     .first();
   if (!user) return reply(null, 403);
+  if (method === "POST" && new URL(request.url).searchParams.has("news")) {
+    if (!env.MONITOR) return reply({ status: "unconfigured" });
+    const result = await env.MONITOR.fetch(
+      new Request("https://monitor.internal/news", {
+        method: "POST",
+        body: JSON.stringify({ user: user.id }),
+      }),
+    );
+    return result.ok ? reply(await result.json()) : reply(null, 502);
+  }
   if (method === "PATCH") {
     const payload = await request.text();
     if (payload.length > 7000) return reply(null, 413);
@@ -88,7 +98,7 @@ export async function onRequest({ env, request }) {
         .bind(user.id),
       db
         .prepare(
-          "SELECT id,market,published_at AS time,preview,read_at AS readAt FROM news_digests WHERE user_id=? ORDER BY published_at DESC,id DESC LIMIT 30",
+          "SELECT id,market,CASE WHEN session_day LIKE 'manual-%' THEN session_day END AS batch,published_at AS time,preview,read_at AS readAt FROM news_digests WHERE user_id=? ORDER BY published_at DESC,id DESC LIMIT 30",
         )
         .bind(user.id),
     ]);

@@ -1373,3 +1373,82 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
     320,
   );
 });
+
+test("manual news refresh shows source and delivery status", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 320, height: 750 });
+  await p.route("**/api/auth", (r) =>
+    r.fulfill({
+      json: {
+        id: "manual",
+        email: "manual@example.com",
+        expires: Date.now() / 1000 + 3600,
+      },
+    }),
+  );
+  await p.route("**/api/v1/portfolio", (r) =>
+    r.fulfill({
+      json: {
+        revision:
+          r.request().method() === "PUT"
+            ? r.request().postDataJSON().revision + 1
+            : 1,
+        completed: true,
+        prefs: null,
+        holdings: [],
+        unread: false,
+      },
+    }),
+  );
+  let count = 0;
+  await p.route("**/api/v1/push?news", (r) =>
+    r.fulfill({
+      json: [
+        { status: "unconfigured" },
+        {
+          status: "complete",
+          saved: 1,
+          sent: 1,
+          missing: [],
+          empty: [],
+          failed: [],
+        },
+        {
+          status: "complete",
+          saved: 0,
+          sent: 0,
+          missing: [],
+          failed: [],
+          empty: [],
+          feedLimited: true,
+        },
+        {
+          status: "complete",
+          saved: 1,
+          sent: 1,
+          missing: [],
+          failed: [],
+          empty: [],
+          aiLimited: true,
+        },
+        { status: "cooldown" },
+      ][count++],
+    }),
+  );
+  await p.goto("http://127.0.0.1:5186/?portfolio");
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  const refresh = p.getByRole("button", { name: "立即取得新聞" });
+  await refresh.click();
+  await expect(p.getByText(/尚未設定可用的新聞來源/)).toBeVisible();
+  await refresh.click();
+  await expect(p.getByText(/已新增 1 則至推播紀錄/)).toBeVisible();
+  await refresh.click();
+  await expect(p.getByText(/今日新聞查詢額度已用完/)).toBeVisible();
+  await refresh.click();
+  await expect(p.getByText(/今日 AI 摘要額度已用完/)).toBeVisible();
+  await refresh.click();
+  await expect(p.getByText(/請稍後再試。/).first()).toBeVisible();
+  await p.getByRole("switch", { name: "個股訊息" }).click();
+  await expect(refresh).toHaveCount(0);
+});

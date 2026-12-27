@@ -1,5 +1,6 @@
 import { account } from "./auth";
 export type NewsRecord = {
+  batch?: string | null;
   id: string;
   market: number;
   time: number;
