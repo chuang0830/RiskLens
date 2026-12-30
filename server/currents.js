@@ -59,7 +59,8 @@ export async function currentsStories(
       "https://api.currentsapi.services/v1/search?" + params,
       {
         headers: { Authorization: "Bearer " + key },
-        redirect: "error",
+        // Workers supports manual redirects. Reject 3xx below without forwarding credentials.
+        redirect: "manual",
         signal: AbortSignal.timeout(6000),
       },
     );

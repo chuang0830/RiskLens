@@ -1998,7 +1998,8 @@ test("local Currents filters previews, deduplicates and falls back only on empty
       { id: "2330", name: "台積電" },
       en,
       now,
-      async (url) => {
+      async (url, init) => {
+        assert.equal(init.redirect, "manual");
         const lang = new URL(url).searchParams.get("language");
         languages.push(lang);
         return Response.json({
@@ -2037,6 +2038,12 @@ test("local Currents filters previews, deduplicates and falls back only on empty
   assert.equal((await search(invalid)).articles[0].language, "en");
   assert.equal((await search([article], true)).articles[0].language, "en");
   assert.deepEqual(languages, ["zh", "zh", "en", "en"]);
+  await assert.rejects(
+    currentsStories("fake", 3, { id: "2330" }, false, now, async () =>
+      Response.redirect("https://example.org/other", 302),
+    ),
+    /Currents unavailable/,
+  );
   await assert.rejects(
     currentsStories(
       "fake",
