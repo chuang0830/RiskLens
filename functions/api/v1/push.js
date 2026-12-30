@@ -85,12 +85,29 @@ export async function onRequest({ env, request }) {
     const local = env.currents?.list(user.id) ?? [];
     if (digest) {
       const record = local.find((e) => e.id === digest);
-      if (record) return reply(record.snapshot);
-      const row = await db
-        .prepare("SELECT snapshot FROM news_digests WHERE user_id=? AND id=?")
-        .bind(user.id, digest)
-        .first();
-      return row ? reply(JSON.parse(row.snapshot)) : reply(null, 404);
+      const row =
+        record ??
+        (await db
+          .prepare(
+            "SELECT snapshot,market,published_at AS time FROM news_digests WHERE user_id=? AND id=?",
+          )
+          .bind(user.id, digest)
+          .first());
+      if (!row) return reply(null, 404);
+      const snapshot = record ? row.snapshot : JSON.parse(row.snapshot);
+      if (!snapshot.some((item) => item.currents)) return reply(snapshot);
+      if (!env.MONITOR) return reply(null, 503);
+      const response = await env.MONITOR.fetch(
+        new Request("https://monitor.internal/currents", {
+          method: "POST",
+          body: JSON.stringify({
+            snapshot,
+            market: row.market,
+            time: row.time,
+          }),
+        }),
+      );
+      return response.ok ? reply(await response.json()) : reply(null, 502);
     }
     const [events, tests, digests] = await db.batch([
       db

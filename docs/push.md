@@ -48,11 +48,13 @@ Cloudflare 部署 token 需要能管理此帳號的 Pages、Workers Scripts 和 
 
 ## 新聞推播設定
 
-`wrangler.monitor.json` 的 `NEWS_ENABLED` 已設定為字串 `"true"`。推送 main 後，CI 先套用 D1 遷移再部署 Worker。排程依各帳號的訂閱和通知設定執行。暫停時改回 `"false"` 再部署，不影響價格通知及手動取得新聞。正式環境需配置 VAPID、D1、AI、NEWS_SEC_CONTACT 及 NEWS_UNZOI_KEY。
+`wrangler.monitor.json` 的 `NEWS_ENABLED` 已設定為字串 `"true"`。推送 main 後，CI 先套用 D1 遷移再部署 Worker。排程依各帳號的訂閱和通知設定執行。暫停時改回 `"false"` 再部署，不影響價格通知及手動取得新聞。正式環境需配置 VAPID、D1，並在 risklens-monitor 設定 CURRENTS_API_KEY Secret。本機在 .env.local 使用同名變數。
 
 - 首次新增持倉會自動訂閱。既有持倉不回填。使用者可以從個股訂閱調整，或在通知設定關閉個股訊息。
 - 排程先執行價格監控。台股在台北時間 08:30、美股在紐約時間 09:00 執行，沿用交易日曆。加密貨幣跟隨選定市場的交易日，或按帳號最近儲存的時區每日執行。每日時間以接下來第一個五分鐘刻度為準，例如 08:28 會在 08:30 執行。
-- 本機與正式站都使用下方列出的公告與週報。缺少可用來源的市場會跳過。
+- 本機與正式站設定金鑰後，手動與排程均使用 Currents。中文逐檔查詢，沒有符合條件的中文新聞才查英文。英文只查英文。金鑰未設定時才使用下方的公告與週報。
+- Currents 顯示原始節錄、來源、原文連結和 Powered by Currents News API。推播只帶市場、代號、篇數與紀錄 ID。紀錄只存比對用的文章識別、語言及原有持倉資料。開啟時按原始時段重查，不保存新聞文字。超過 29 天、下架或未再命中時可能無法取回。開啟紀錄與中文轉查英文均計入正式站每日 25 次上限。本機只保留最近一批識別資料 15 分鐘，不推播。
+- 以下關於 AI 摘要、新聞內容快取和全文快照的說明僅適用於非 Currents 來源。
 - 每筆需有標題、HTTPS 原文連結及發布時間。以訂閱代號或名稱比對標題，取近 24 小時最多三篇，依標題和網址去重。同批相同標的共用查詢與報價，相同語言共用摘要。標題未提到標的的報導可能被略過。
 - 啟用前確認供應商授權涵蓋自動查詢、標題摘要、推播與快照保存。[Google 新聞爬取規則](https://news.google.com/robots.txt) 沒有開放一般自動用戶端抓取 RSS，依 [Google 服務條款](https://policies.google.com/terms?hl=zh-TW) 不預設使用該來源。
 - Workers AI 使用 [Llama 3.3 70B](https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/)，只傳新聞標題，不傳帳號、持倉或成本。AI 失敗仍保留新聞及連結，行情查詢失敗則不顯示現價與價差。部署前以正式來源確認相關性、帳號配額與每批成本。

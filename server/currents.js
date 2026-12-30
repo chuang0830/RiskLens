@@ -1,4 +1,4 @@
-// Loaded only by the Vite development server.
+import { reserve } from "./news-cache.js";
 import { articleLanguage } from "../shared/news-language.ts";
 import { priority } from "./news-rank.js";
 
@@ -15,7 +15,15 @@ const aliases = {
 function normalize(s) {
   return s.normalize("NFKC").replaceAll("臺", "台").toLowerCase();
 }
-export async function currentsStories(key, m, item, en, time, request = fetch) {
+export async function currentsStories(
+  key,
+  m,
+  item,
+  en,
+  time,
+  request = fetch,
+  selection,
+) {
   const id = item.id;
   const names = aliases[m + ":" + id] ?? [];
   const terms = [
@@ -33,13 +41,18 @@ export async function currentsStories(key, m, item, en, time, request = fetch) {
           ).test(title),
     );
   const start = time - 86400000;
-  for (const language of en ? ["en"] : ["zh", "en"]) {
+  for (const language of selection
+    ? [selection.language]
+    : en
+      ? ["en"]
+      : ["zh", "en"]) {
     const alias = names[language === "zh" ? 0 : 1] ?? item.name;
     const keywords = [...new Set([alias, id].filter(Boolean))].join(" OR ");
     const params = new URLSearchParams({
       keywords,
       language,
       start_date: new Date(start).toISOString(),
+      end_date: new Date(time).toISOString(),
       page_size: "20",
     });
     const res = await request(
@@ -70,6 +83,8 @@ export async function currentsStories(key, m, item, en, time, request = fetch) {
         row.title.trim() === row.description.trim()
       )
         continue;
+      const ref = row.id || row.url;
+      if (selection && !selection.ids.includes(ref)) continue;
       const title = row.title.trim();
       if (
         articleLanguage({ title, language: row.language }) !== language ||
@@ -108,6 +123,7 @@ export async function currentsStories(key, m, item, en, time, request = fetch) {
       seen.add(url.origin + url.pathname + url.search);
       articles.push({
         provider: "currents",
+        ref,
         title,
         source,
         url: url.href,
@@ -133,7 +149,7 @@ export async function currentsStories(key, m, item, en, time, request = fetch) {
 export function localNews(key) {
   const accounts = new Map();
   return {
-    stories: (...args) => currentsStories(key, ...args),
+    key,
     list(user) {
       return accounts.get(user)?.records ?? [];
     },
@@ -152,4 +168,72 @@ export function localNews(key) {
       batch.records.push(record);
     },
   };
+}
+
+// Persist only references and the user's existing position snapshot, never publisher text.
+export function referenceSnapshot(snapshot) {
+  return snapshot.map(({ articles, ...item }) => ({
+    ...item,
+    articles: [],
+    ...(articles.length
+      ? {
+          currents: {
+            language: articles[0].language,
+            ids: articles.map((a) => a.ref),
+          },
+        }
+      : {}),
+  }));
+}
+
+export function queryCurrents(env, key, m, item, en, time, selection) {
+  return currentsStories(
+    key,
+    m,
+    item,
+    en,
+    time,
+    async (url, init) => {
+      if (!env.localNewsTesting && !(await reserve(env, "feed", Date.now())))
+        return new Response(null, { status: 429 });
+      return fetch(url, init);
+    },
+    selection,
+  );
+}
+
+// Only reachable via the private binding after Pages verifies digest ownership.
+export async function readCurrents(request, env) {
+  const { snapshot, market, time } = await request.json();
+  const key = env.CURRENTS_API_KEY?.trim();
+  for (const item of snapshot) {
+    const selection = item.currents;
+    if (!selection) continue;
+    delete item.currents;
+    if (Date.now() - time > 29 * 86400000) {
+      item.expired = true;
+      continue;
+    }
+    if (!key) {
+      item.unavailable = true;
+      continue;
+    }
+    try {
+      const result = await queryCurrents(
+        env,
+        key,
+        market,
+        item,
+        false,
+        time,
+        selection,
+      );
+      if (result.limited) item.limited = true;
+      else if (!result.articles.length) item.expired = true;
+      else item.articles = result.articles;
+    } catch {
+      item.unavailable = true;
+    }
+  }
+  return Response.json(snapshot);
 }

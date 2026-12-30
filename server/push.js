@@ -24,6 +24,12 @@ export function validEndpoint(endpoint) {
   }
 }
 export function notificationBody(side, en, details) {
+  if (side === "news" && details.newsText)
+    return (
+      notificationBody(side, en, { ...details, newsText: undefined }) +
+      "\n" +
+      details.newsText
+    );
   if (side === "news" && details.manual)
     return (
       en

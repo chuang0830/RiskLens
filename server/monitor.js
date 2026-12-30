@@ -1,3 +1,4 @@
+import { readCurrents } from "./currents.js";
 import { manualNews, publishNews } from "./news.js";
 import Decimal from "decimal.js";
 import {
@@ -105,6 +106,11 @@ export async function monitor(env, time, read = createWindowReader(env)) {
 }
 export default {
   fetch(request, env) {
+    if (
+      request.method === "POST" &&
+      request.url === "https://monitor.internal/currents"
+    )
+      return readCurrents(request, env);
     return request.url === "https://monitor.internal/news"
       ? manualNews(request, env)
       : testPush(request, env);

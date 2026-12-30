@@ -1,4 +1,4 @@
-import { localNews } from "./server/currents.js";
+import { localNews, readCurrents } from "./server/currents.js";
 import monitor from "./wrangler.monitor.json";
 import { manualNews } from "./server/news.js";
 import { version } from "./package.json";
@@ -186,8 +186,14 @@ export default defineConfig(({ mode }) => {
                               NEWS_AI_LIMIT: "30",
                               localNewsTesting: true,
                               currents,
+                              CURRENTS_API_KEY: key,
                               DB: (await (proxy ??= getPlatformProxy())).env.DB,
                             };
+                            if (
+                              request.url ===
+                              "https://monitor.internal/currents"
+                            )
+                              return readCurrents(request, bindings);
                             if (
                               request.url === "https://monitor.internal/news"
                             ) {

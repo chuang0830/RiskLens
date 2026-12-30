@@ -61,6 +61,7 @@ type Item = {
   id: string;
   name: string;
   unavailable?: boolean;
+  expired?: boolean;
   limited?: boolean;
   incomplete?: boolean;
   articles: Article[];
@@ -236,22 +237,27 @@ export function Digest({
             )}
             {!articles.length && (
               <aside>
-                {h.limited
-                  ? t("新聞查詢額度已用完", "Daily news limit reached")
-                  : h.unavailable
-                    ? t(
-                        "整理當下無法取得新聞。",
-                        "News was unavailable when this digest was prepared.",
-                      )
-                    : h.articles.length
+                {h.expired
+                  ? t(
+                      "原新聞已無法取回。",
+                      "Original news no longer available.",
+                    )
+                  : h.limited
+                    ? t("新聞查詢額度已用完", "Daily news limit reached")
+                    : h.unavailable
                       ? t(
-                          "這則紀錄沒有中文新聞。",
-                          "No English articles in this digest.",
+                          "整理當下無法取得新聞。",
+                          "News was unavailable when this digest was prepared.",
                         )
-                      : t(
-                          "近 24 小時查無相關新聞",
-                          "No related news in the past 24 hours",
-                        )}
+                      : h.articles.length
+                        ? t(
+                            "這則紀錄沒有中文新聞。",
+                            "No English articles in this digest.",
+                          )
+                        : t(
+                            "近 24 小時查無相關新聞",
+                            "No related news in the past 24 hours",
+                          )}
               </aside>
             )}
             {articles.map(

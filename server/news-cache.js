@@ -17,7 +17,7 @@ function limit(env, kind) {
 }
 
 // Reserve before the external call. Failed calls can still count at the provider.
-async function reserve(env, kind, now) {
+export async function reserve(env, kind, now) {
   const cap = limit(env, kind);
   if (!cap) return false;
   const row = await env.DB.prepare(

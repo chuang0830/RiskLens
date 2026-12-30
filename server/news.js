@@ -1,3 +1,4 @@
+import { queryCurrents, referenceSnapshot } from "./currents.js";
 import { articleLanguage } from "../shared/news-language.ts";
 import { priority, projectKey } from "./news-rank.js";
 import { searchUnzoi, UnzoiUnavailable, UnzoiNetworkError } from "./unzoi.js";
@@ -524,9 +525,12 @@ export async function publishNews(
     manualUser = null,
   } = {},
 ) {
-  const currents =
+  const local =
     manualUser && env.localNewsTesting === true ? env.currents : null;
-  const officialOnly = env.NEWS_OFFICIAL_ONLY === "true" && feed === headlines;
+  const currents =
+    feed === headlines && (local?.key || env.CURRENTS_API_KEY?.trim());
+  const officialOnly =
+    !!currents || (env.NEWS_OFFICIAL_ONLY === "true" && feed === headlines);
   const customFeed = (m) => !officialOnly && env["NEWS_RSS_" + markets[m]];
   const db = env.DB;
   const outcome = {
@@ -824,7 +828,9 @@ export async function publishNews(
         };
         try {
           const result = currents
-            ? await currents.stories(m, item, Boolean(p.en), time)
+            ? await shared(key + ":currents:" + Boolean(p.en), () =>
+                queryCurrents(env, currents, m, item, Boolean(p.en), time),
+              )
             : await shared(key + ":lang:" + Boolean(p.en), () =>
                 localizedStories(m, r.id, key, Boolean(p.en), () =>
                   feed === headlines && !customFeed(m)
@@ -937,32 +943,41 @@ export async function publishNews(
         else outcome.empty.push(m);
         continue;
       }
-      if (currents) {
+      if (local && currents) {
         const symbols = snapshot
           .filter((i) => i.articles.length)
           .map((i) => i.id)
           .join(", ");
-        currents.save(user, {
+        local.save(user, {
           id: crypto.randomUUID(),
           market: m,
           batch: date,
           time,
           readAt: null,
           preview: p.en ? "News for " + symbols : symbols + " 最新新聞",
-          snapshot,
+          snapshot: referenceSnapshot(snapshot),
         });
         outcome.saved++;
         continue;
       }
-      outcome.summaryFailed ||= snapshot.some((item) =>
-        item.articles.some((a) => !a.summary),
-      );
+      outcome.summaryFailed ||=
+        !currents &&
+        snapshot.some((item) => item.articles.some((a) => !a.summary));
       outcome.partial ||=
         outcome.summaryFailed ||
         snapshot.some((item) => item.unavailable || item.incomplete);
-      const preview =
-        snapshot.find((a) => a.articles.length)?.articles[0].provider ===
-        "unzoi"
+      const count = snapshot.reduce((n, i) => n + i.articles.length, 0);
+      const symbols = snapshot
+        .filter((i) => i.articles.length)
+        .map((i) => i.id)
+        .join(", ")
+        .slice(0, 90);
+      const preview = currents
+        ? p.en
+          ? count + " news items for " + symbols
+          : symbols + " 共有 " + count + " 則最新相關消息"
+        : snapshot.find((a) => a.articles.length)?.articles[0].provider ===
+            "unzoi"
           ? (p.en ? "New headlines for " : "最新新聞 · ") +
             snapshot
               .filter((a) => a.articles.length)
@@ -992,7 +1007,7 @@ export async function publishNews(
           date,
           time,
           preview,
-          JSON.stringify(snapshot),
+          JSON.stringify(currents ? referenceSnapshot(snapshot) : snapshot),
           user,
           rows[0].settings,
           user,
@@ -1008,6 +1023,7 @@ export async function publishNews(
       const status = await send(env, user, id, "news", p.en, {
         market: m,
         manual: !!manualUser,
+        ...(currents ? { newsText: preview } : {}),
       });
       if (status === "sent") outcome.sent++;
       await db
@@ -1021,7 +1037,7 @@ export async function publishNews(
   }
   return {
     ...outcome,
-    ...(currents ? { localCurrents: true } : {}),
+    ...(currents ? { localCurrents: !!local, currents: true } : {}),
     status: "complete",
   };
 }

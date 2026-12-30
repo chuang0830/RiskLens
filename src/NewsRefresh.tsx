@@ -3,6 +3,7 @@ import { account } from "./auth";
 import { flushed } from "./storage";
 
 type Result = {
+  currents?: boolean;
   localCurrents?: boolean;
   status: "unconfigured" | "empty" | "cooldown" | "complete";
   retryAfterMs?: number;
@@ -151,12 +152,12 @@ export function NewsRefresh({
           "Check Notifications for any undelivered alerts.",
         ),
       result.feedLimited &&
-        result.localCurrents &&
+        result.currents &&
         t(
           "Currents 查詢達到上限，請稍後再試。",
           "Currents rate limit reached. Try again later.",
         ),
-      !result.localCurrents &&
+      !result.currents &&
         result.feedLimited &&
         t(
           "今日新聞查詢額度已用完，每天台灣時間上午 8 點重置。",

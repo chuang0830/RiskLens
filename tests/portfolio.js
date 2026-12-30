@@ -2061,3 +2061,100 @@ test("local Currents filters previews, deduplicates and falls back only on empty
     true,
   );
 });
+
+test("production Currents shares scheduled queries and only keeps references for later reading", async (t) => {
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const DB = proxy.env.DB;
+  const { publishNews } = await import("../server/news.js");
+  const { readCurrents } = await import("../server/currents.js");
+  const { notificationBody } = await import("../server/push.js");
+  const env = {
+    DB,
+    CURRENTS_API_KEY: "fake",
+    NEWS_OFFICIAL_ONLY: "true",
+    NEWS_FEED_LIMIT: "4",
+  };
+  const now = Date.now();
+  const daily = new Date(now).toISOString().slice(11, 16);
+  for (const id of ["a", "b"]) {
+    await DB.prepare(
+      "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES(?,?,'ACTIVE','USER','2026')",
+    )
+      .bind(id, "google:" + id)
+      .run();
+    await DB.prepare(
+      "INSERT INTO user_preferences(user_id,settings,completed) VALUES(?,?,1)",
+    )
+      .bind(
+        id,
+        JSON.stringify({
+          news: true,
+          en: false,
+          crypto: "daily",
+          zone: "UTC",
+          daily,
+        }),
+      )
+      .run();
+    await DB.prepare(
+      "INSERT INTO news_subscriptions VALUES(?,2,'BTC','Bitcoin',1)",
+    )
+      .bind(id)
+      .run();
+  }
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).hostname, "api.currentsapi.services");
+    assert.equal(init.headers.Authorization, "Bearer fake");
+    calls++;
+    return Response.json({
+      news: [
+        {
+          id: "abc",
+          title: "比特幣重要消息",
+          description: "節錄內容",
+          published: new Date(now - 60000).toISOString(),
+          language: "zh",
+          url: "https://example.org/article",
+        },
+      ],
+    });
+  });
+  const bodies = [];
+  const send = async (_env, _user, _id, side, en, details) => {
+    bodies.push(notificationBody(side, en, details));
+    return "sent";
+  };
+  const scheduled = await publishNews(env, now, { send });
+  assert.equal(scheduled.sent, 2);
+  assert.equal(calls, 1);
+  assert.match(bodies[0], /BTC 共有 1/);
+  assert.doesNotMatch(bodies[0], /重要消息|節錄內容/);
+  const row = await DB.prepare(
+    "SELECT snapshot,preview FROM news_digests WHERE user_id='a'",
+  ).first();
+  assert.doesNotMatch(JSON.stringify(row), /重要消息|節錄內容|example.org/);
+  const read = async () =>
+    (
+      await readCurrents(
+        new Request("https://monitor.internal/currents", {
+          method: "POST",
+          body: JSON.stringify({
+            snapshot: JSON.parse(row.snapshot),
+            market: 2,
+            time: now,
+          }),
+        }),
+        env,
+      )
+    ).json();
+  assert.equal((await read())[0].articles[0].excerpt, "節錄內容");
+  assert.equal(
+    (await publishNews(env, now, { manualUser: "a", send })).sent,
+    1,
+  );
+  assert.equal((await read())[0].articles.length, 1);
+  assert.equal((await read())[0].limited, true);
+  assert.equal(calls, 4);
+});
