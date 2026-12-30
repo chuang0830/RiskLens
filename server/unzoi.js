@@ -1,9 +1,17 @@
 export class UnzoiUnavailable extends Error {}
+export class UnzoiNetworkError extends UnzoiUnavailable {}
 const stamp = (ms) =>
   new Date(ms).toISOString().replace(/\D/g, "").slice(0, 14);
 const day = 86400000;
 
-export async function searchUnzoi(apiKey, query, time, match, en) {
+export async function searchUnzoi(
+  apiKey,
+  query,
+  time,
+  match,
+  en,
+  timeoutMs = 10000,
+) {
   const params = new URLSearchParams({
     q: query,
     // Small keyword requests avoid upstream index errors. Enforce both time bounds below.
@@ -14,9 +22,9 @@ export async function searchUnzoi(apiKey, query, time, match, en) {
   const response = await fetch("https://api.unzoi.com/search?" + params, {
     headers: { "x-api-key": apiKey },
     redirect: "manual",
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeoutMs),
   }).catch(() => {
-    throw new UnzoiUnavailable("Unzoi network error");
+    throw new UnzoiNetworkError("Unzoi network error");
   });
   if (
     response.status === 408 ||
@@ -25,7 +33,15 @@ export async function searchUnzoi(apiKey, query, time, match, en) {
   )
     throw new UnzoiUnavailable("Unzoi HTTP " + response.status);
   if (!response.ok) throw Error("Unzoi HTTP " + response.status);
-  const data = await response.json();
+  const data = await response.json().catch((error) => {
+    if (
+      error.name === "TimeoutError" ||
+      error.name === "AbortError" ||
+      error instanceof TypeError
+    )
+      throw new UnzoiNetworkError("Unzoi response interrupted");
+    throw error;
+  });
   if (
     !Array.isArray(data?.results) ||
     data.partial ||

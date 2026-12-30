@@ -45,8 +45,14 @@ type Article = {
   title: string;
   source: string;
   indexed?: boolean;
+  indexRelated?: boolean;
+  reader?: boolean;
+  provider?: string;
+  excerpt?: string;
   language?: string;
+  originalLanguage?: string;
   published: number;
+  dateOnly?: string;
   url?: string;
   summary?: string;
   tone?: number;
@@ -194,7 +200,9 @@ export function Digest({
     <>
       {rows.map((h) => {
         const articles = h.articles.filter(
-          (a) => articleLanguage(a) === (en ? "en" : "zh"),
+          (a) =>
+            (!en && a.provider === "currents" && a.language === "en") ||
+            articleLanguage(a) === (en ? "en" : "zh"),
         );
         const pos = h.position;
         function level(price: string | null) {
@@ -247,14 +255,35 @@ export function Digest({
               </aside>
             )}
             {articles.map(
-              ({ title, summary, tone, source, published, url, indexed }) => {
+              ({
+                title,
+                summary,
+                tone,
+                source,
+                published,
+                dateOnly,
+                url,
+                indexed,
+                indexRelated,
+                reader,
+                provider,
+                excerpt,
+                originalLanguage,
+              }) => {
                 const { date, time } = local(
                   new Date(published).toISOString(),
                   zone,
                 );
                 return (
                   <article key={JSON.stringify([url, title, published])}>
-                    <h4>{title}</h4>
+                    <h4>
+                      {indexRelated && (
+                        <small className="index-label">
+                          {t("指數相關", "Index related")}
+                        </small>
+                      )}
+                      {title}
+                    </h4>
                     <div className="digest-source">
                       {source} ·{" "}
                       {indexed && (
@@ -270,12 +299,69 @@ export function Digest({
                           {t("收錄於", "indexed")}{" "}
                         </>
                       )}
-                      <time>
-                        {date} {time}
-                      </time>{" "}
-                      ({zoneName(zone, en)})
+                      {dateOnly ? (
+                        <time>{dateOnly}（台北日期）</time>
+                      ) : (
+                        <>
+                          <time>
+                            {date} {time}
+                          </time>{" "}
+                          ({zoneName(zone, en)})
+                        </>
+                      )}
                     </div>
-                    {summary && tone !== undefined ? (
+                    {(url?.startsWith("https://data.gov.tw/dataset/") ||
+                      source === "臺灣證券交易所｜新聞稿") && (
+                      <details className="digest-source">
+                        <summary>
+                          {t("資料來源與授權", "Data source and license")}
+                        </summary>
+                        {source} ·{" "}
+                        {dateOnly?.slice(0, 4) ??
+                          local(
+                            new Date(published).toISOString(),
+                            "Asia/Taipei",
+                          ).date.slice(0, 4)}
+                        {source === "臺灣證券交易所｜新聞稿" && (
+                          <>
+                            {" "}
+                            ·{" "}
+                            <a
+                              href="https://data.gov.tw/dataset/11546"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              證交所新聞
+                            </a>
+                          </>
+                        )}
+                        <div>
+                          此開放資料依政府資料開放授權條款 (Open Government Data
+                          License)
+                          進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。
+                        </div>
+                        <a
+                          href="https://data.gov.tw/license/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {t(
+                            "政府資料開放授權條款第 1 版",
+                            "Open Government Data License v1.0",
+                          )}
+                        </a>
+                      </details>
+                    )}
+                    {provider === "currents" ? (
+                      <>
+                        <div className="news-excerpt">
+                          <b>{t("新聞節錄", "Excerpt")}</b> {excerpt}
+                        </div>
+                        <div className="digest-source">
+                          Powered by Currents News API
+                        </div>
+                      </>
+                    ) : reader ? null : summary && tone !== undefined ? (
                       <>
                         <b>{t("AI 摘要", "AI summary")}</b>{" "}
                         <span
@@ -291,7 +377,9 @@ export function Digest({
                         </span>
                         {digestId && (
                           <small className="digest-source">
-                            {t("依新聞標題整理", "Based on headline")}
+                            {originalLanguage === "en"
+                              ? "英文標題經 AI 翻譯及整理"
+                              : t("依新聞標題整理", "Based on headline")}
                           </small>
                         )}
                         <div>{summary}</div>
@@ -308,9 +396,11 @@ export function Digest({
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {url.startsWith("https://data.gov.tw/dataset/")
-                          ? t("公告資料來源 ↗", "Announcement dataset ↗")
-                          : t("原文連結 ↗", "Read article ↗")}
+                        {originalLanguage === "en"
+                          ? t("英文原文 ↗", "Read original ↗")
+                          : url.startsWith("https://data.gov.tw/dataset/")
+                            ? t("公告資料來源 ↗", "Announcement dataset ↗")
+                            : t("原文連結 ↗", "Read article ↗")}
                       </a>
                     )}
                   </article>

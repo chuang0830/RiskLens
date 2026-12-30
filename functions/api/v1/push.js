@@ -59,6 +59,8 @@ export async function onRequest({ env, request }) {
     )
       return reply(null, 400);
     const now = Date.now();
+    for (const entry of env.currents?.list(user.id) ?? [])
+      if (ids.includes(entry.id)) entry.readAt = now;
     await db.batch([
       db
         .prepare(
@@ -80,7 +82,10 @@ export async function onRequest({ env, request }) {
   }
   if (method === "GET") {
     const digest = new URL(request.url).searchParams.get("digest");
+    const local = env.currents?.list(user.id) ?? [];
     if (digest) {
+      const record = local.find((e) => e.id === digest);
+      if (record) return reply(record.snapshot);
       const row = await db
         .prepare("SELECT snapshot FROM news_digests WHERE user_id=? AND id=?")
         .bind(user.id, digest)
@@ -106,7 +111,17 @@ export async function onRequest({ env, request }) {
     return reply({
       publicKey: env.VAPID_PUBLIC_KEY || null,
       events: events.results,
-      digests: digests.results,
+      digests: [
+        ...local.map(({ id, market, time, batch, preview, readAt }) => ({
+          id,
+          market,
+          time,
+          batch,
+          preview,
+          readAt,
+        })),
+        ...digests.results,
+      ].slice(0, 30),
       testTime: test?.accepted_at,
       testUnread: !!test?.accepted_at && test.accepted_at > (test.read_at ?? 0),
     });

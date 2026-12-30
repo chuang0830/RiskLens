@@ -989,6 +989,36 @@ test("D1 shares public news and per-language summaries, and enforces daily budge
     }),
   );
   assert.equal((await request("FAIL")).limited, true);
+  delete env.NEWS_FEED_LIMIT;
+  await env.DB.prepare(
+    "UPDATE news_usage SET calls=25 WHERE kind='feed' AND utc_day=?",
+  )
+    .bind(new Date().toISOString().slice(0, 10))
+    .run();
+  assert.equal((await request("TEST26")).limited, true);
+  env.localNewsTesting = true;
+  assert.equal((await request("TEST26")).limited, false);
+  assert.equal((await request("TEST27")).limited, false);
+  assert.equal(
+    (
+      await env.DB.prepare(
+        "SELECT max(calls) AS n FROM news_usage WHERE kind='feed'",
+      ).first()
+    ).n,
+    27,
+  );
+  env.NEWS_AI_LIMIT = "0";
+  assert.equal(
+    (
+      await cachedSummaries(
+        env,
+        [{ ...story, title: "Local AI check" }],
+        true,
+        generate,
+      )
+    ).limited,
+    true,
+  );
 });
 
 test("Public announcements use issuer, Taipei release time, shared venue cache and SEC contact", async (t) => {
@@ -1239,7 +1269,10 @@ test("Unzoi keyword coverage, attribution and AI summary across cache hits", asy
   }
   assert.deepEqual(queries, ["TSMC", "Tesla", "Bitcoin"]);
   partial = true;
-  await assert.rejects(unzoiStories("fake-key", 1, "TSLA", time), /Incomplete/);
+  await assert.rejects(
+    unzoiStories("fake-key", 1, "TSLA", time, undefined, true),
+    /Incomplete/,
+  );
 });
 
 test("Rank portfolio news by impact and collapse duplicate coverage", async () => {
@@ -1456,6 +1489,7 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
   await DB.prepare(
     "INSERT INTO news_subscriptions VALUES('u',3,'2330','TSMC',1),('u',3,'2317','Foxconn',1)",
   ).run();
+  let outageCalls = 0;
   let fallback = 0,
     mode = "normal",
     sent = 0;
@@ -1475,8 +1509,13 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
           : [],
       );
     if (u.hostname === "api.unzoi.com") {
+      if (mode === "outage") {
+        outageCalls++;
+        throw new TypeError("offline");
+      }
       if (mode === "normal" || u.searchParams.get("q") === "鴻海")
         return Response.json({ results: [] });
+      if (mode === "offline") throw new TypeError("fetch failed");
       return new Response(null, {
         status: mode === "unauthorized" ? 401 : 503,
       });
@@ -1484,7 +1523,7 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
     assert.equal(u.hostname, "api.gdeltproject.org");
     assert.equal(init.headers, undefined);
     fallback++;
-    if (mode === "down" || mode === "official")
+    if (mode === "offline" || mode === "down" || mode === "official")
       return new Response(null, { status: 429 });
     return Response.json({
       articles: [
@@ -1537,10 +1576,25 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
   const badKey = await run("unauthorized", 4);
   assert.deepEqual(badKey.failed, [3]);
   assert.equal(fallback, 3);
-  assert.equal(sent, 2);
+  const offline = await run("offline", 5);
+  assert.equal(offline.networkError, true);
+  assert.equal(offline.saved, 0);
+  await DB.prepare(
+    "INSERT INTO news_subscriptions VALUES('u',3,'2454','MediaTek',1)",
+  ).run();
+  env.NEWS_FEED_LIMIT = "50";
+  const outage = await run("outage", 6);
+  assert.equal(outageCalls, 1);
+  assert.equal(outage.details.length, 3);
+  assert.equal(outage.saved, 1);
+  assert.equal(outage.details.find((d) => d.id === "2330").states[0], "backup");
+  assert.equal(sent, 3);
+  const retry = await run("outage", 7);
+  assert.equal(outageCalls, 2);
+  assert.equal(retry.saved, 1);
 });
 
-test("VOO missing from SEC index uses media results without reporting an SEC outage", async (t) => {
+test("VOO uses the SEC fund series and distinguishes partial coverage from no news", async (t) => {
   const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const DB = proxy.env.DB;
@@ -1568,17 +1622,41 @@ test("VOO missing from SEC index uses media results without reporting an SEC out
   let mode;
   t.mock.method(globalThis, "fetch", async (url) => {
     const u = new URL(url);
-    if (u.hostname === "www.sec.gov")
-      return mode === "secError"
-        ? new Response(null, { status: 503 })
-        : Response.json({
-            fields: ["cik", "ticker"],
-            data: [[320193, "AAPL"]],
-          });
+    if (u.hostname === "www.sec.gov") {
+      if (mode === "secError") return new Response(null, { status: 503 });
+      if (mode === "tsm")
+        return Response.json({
+          fields: ["cik", "ticker"],
+          data: [[1046179, "TSM"]],
+        });
+      assert.equal(u.searchParams.get("CIK"), "S000002839");
+      return new Response(
+        `<feed><company-info><cik>0000036405</cik></company-info><entry><title>497 - Definitive materials</title><content><filing-href>https://www.sec.gov/Archives/edgar/data/36405/000119312526504822/0001193125-26-504822-index.htm</filing-href></content><updated>${mode === "fund" ? "2026-12-24T00:00:00Z" : "2026-12-21T12:34:25-05:00"}</updated></entry></feed>`,
+      );
+    }
+    if (u.hostname === "data.sec.gov") {
+      assert.equal(u.pathname, "/submissions/CIK0001046179.json");
+      return Response.json({
+        cik: "0001046179",
+        name: "TSMC",
+        tickers: ["TSM"],
+        filings: {
+          recent: {
+            form: ["6-K"],
+            accessionNumber: ["0001046179-26-000123"],
+            primaryDocument: ["report.htm"],
+            acceptanceDateTime: ["2026-12-24T00:00:00Z"],
+            filingDate: ["2026-12-24"],
+          },
+        },
+      });
+    }
     assert.equal(u.hostname, "api.unzoi.com");
     const query = u.searchParams.get("q");
     queries.push(query);
-    if (mode === "mediaError") return new Response(null, { status: 503 });
+    if (mode === "tsm") throw Error("offline");
+    if (mode === "mediaError" || mode === "fund")
+      return new Response(null, { status: 503 });
     return Response.json({
       results:
         mode === "story" && query === "VOO"
@@ -1602,7 +1680,7 @@ test("VOO missing from SEC index uses media results without reporting an SEC out
     });
   }
   const empty = await run("none", 0);
-  assert.deepEqual(queries, ["VOO", "Vanguard S&P 500 ETF"]);
+  assert.deepEqual(queries, ["VOO", "Vanguard S&P 500 ETF", "S&P 500"]);
   assert.deepEqual(empty.failed, []);
   assert.deepEqual(empty.details, [
     { market: 1, id: "VOO", states: ["empty"] },
@@ -1614,5 +1692,372 @@ test("VOO missing from SEC index uses media results without reporting an SEC out
     const result = await run(state, i + 2);
     assert.deepEqual(result.failed, [1]);
     assert.deepEqual(result.empty, []);
+    if (state === "mediaError")
+      assert.deepEqual(result.details[0].states, ["officialEmpty"]);
   }
+  assert.equal((await run("fund", 4)).saved, 1);
+  await DB.prepare(
+    "UPDATE news_subscriptions SET m=3,id='2330',name='台積電' WHERE user_id='u'",
+  ).run();
+  assert.equal((await run("tsm", 5)).saved, 1);
+  const saved = await DB.prepare(
+    "SELECT snapshot FROM news_digests WHERE market=3",
+  ).first();
+  assert.equal(JSON.parse(saved.snapshot)[0].articles[0].source, "SEC EDGAR");
+});
+
+test("Chinese digest only translates when no Chinese article exists and local testing skips cooldown", async (t) => {
+  const proxy = await localDatabase();
+  t.after(() => proxy.dispose());
+  const DB = proxy.env.DB;
+  const { publishNews } = await import("../server/news.js");
+  const time = Date.parse("2026-12-18T01:00:00Z");
+  await DB.prepare(
+    "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
+  ).run();
+  await DB.prepare(
+    `INSERT INTO user_preferences(user_id,settings,completed) VALUES('u','{"news":true,"en":false}',1)`,
+  ).run();
+  await DB.prepare(
+    "INSERT INTO news_subscriptions VALUES('u',2,'BTC','Bitcoin',1)",
+  ).run();
+  let calls = 0,
+    native = true,
+    optechCalls = 0;
+  const env = {
+    DB,
+    localNewsTesting: true,
+    NEWS_UNZOI_KEY: "fake",
+    AI: {
+      run: async (_, input) => {
+        calls++;
+        return {
+          response: {
+            results: JSON.parse(input.messages[1].content).map(() => ({
+              translatedTitle: "比特幣開發週報",
+              summary: "本週整理比特幣開發消息。",
+              tone: 0,
+            })),
+          },
+        };
+      },
+    },
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (new URL(url).hostname === "api.unzoi.com")
+      return Response.json({
+        results: (native ? ["比特幣公告", "Bitcoin media report"] : []).map(
+          (title, i) => ({
+            title,
+            source: "example.org",
+            url: "https://example.org/" + i,
+            published_at: "20261218000000",
+            language: i ? "eng" : "zho",
+          }),
+        ),
+      });
+    optechCalls++;
+    return new Response(
+      '<feed><id>https://bitcoinops.org/</id><entry><title type="html">Bitcoin Optech Newsletter</title><link rel="alternate" href="https://bitcoinops.org/en/newsletters/2026/12/18/"/><published>2026-12-18T00:00:00Z</published><summary type="html">Bitcoin development</summary></entry></feed>',
+    );
+  });
+  async function run(i) {
+    const result = await publishNews(env, time + i * 1000, {
+      manualUser: "u",
+      send: async () => "skipped",
+    });
+    assert.equal(result.nextRefreshAt, undefined);
+    if (i === 3) {
+      assert.equal(result.saved, 0);
+      assert.equal(result.translationFailed, true);
+      return;
+    }
+    assert.equal(result.saved, 1);
+    return JSON.parse(
+      (
+        await DB.prepare(
+          "SELECT snapshot FROM news_digests ORDER BY published_at DESC LIMIT 1",
+        ).first()
+      ).snapshot,
+    )[0].articles;
+  }
+  assert.deepEqual(
+    (await run(0)).map((x) => x.title),
+    ["比特幣公告"],
+  );
+  assert.equal(optechCalls, 0);
+  native = false;
+  await DB.prepare("DELETE FROM news_cache").run();
+  const articles = await run(1);
+  assert.deepEqual(
+    articles.map((x) => x.title),
+    ["比特幣開發週報"],
+  );
+  assert.equal(articles[0].originalLanguage, "en");
+  assert.deepEqual(await run(2), articles);
+  assert.equal(calls, 2);
+  await DB.prepare(
+    "DELETE FROM news_cache WHERE cache_key LIKE 'summary:%'",
+  ).run();
+  env.AI.run = async () => {
+    throw Error("offline");
+  };
+  await run(3);
+  env.NEWS_FEED_LIMIT = "0";
+  await DB.prepare("DELETE FROM news_cache").run();
+  await DB.prepare(
+    "INSERT INTO news_subscriptions VALUES('u',1,'VOO','VOO',1),('u',3,'2330','TSMC',1)",
+  ).run();
+  for (const en of [false, true]) {
+    await DB.prepare("UPDATE user_preferences SET settings=?")
+      .bind(JSON.stringify({ news: true, en }))
+      .run();
+    const limited = await publishNews(env, time + 5000 + Number(en), {
+      manualUser: "u",
+    });
+    assert.equal(limited.feedLimited, true);
+    assert.equal(limited.saved, 0);
+    assert.deepEqual(limited.failed, []);
+    assert.deepEqual(limited.empty, []);
+    assert.deepEqual(limited.details, []);
+  }
+});
+
+test("TWSE Chinese press releases use Taipei date only and keep official links", async () => {
+  const { parseTwseReleases, taipeiDay } =
+    await import("../server/official-news.js");
+  const day = taipeiDay(Date.parse("2026-12-27T16:00:01Z"));
+  assert.equal(day, "2026-12-28");
+  const url = "https://www.twse.com.tw/zh/about/news/news/content.html?abcd";
+  const rows = parseTwseReleases(
+    [
+      "標題,連結,日期",
+      '"台積電,台股公告","' + url + '","1151228"',
+      '"昨天","' + url + '","1151227"',
+      '"其他","https://example.org/","1151228"',
+    ].join("\r\n"),
+    day,
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dateOnly, day);
+  assert.equal(rows[0].url, url);
+  assert.throws(() => parseTwseReleases("<html></html>", day));
+});
+
+test("ETF index coverage is scoped, labelled and ranked behind direct news", async (t) => {
+  const { parseMedia, unzoiStories } = await import("../server/news.js");
+  const time = Date.parse("2026-12-24T01:00Z");
+  const titles = [
+    "標普500成分股調整",
+    "Nasdaq‑100 outlook",
+    "臺灣50指數換股",
+    "Nasdaq Composite outlook",
+    "S&P 5000",
+    "台股加權指數",
+    "VOO 與標普500追蹤誤差",
+  ];
+  const batch = parseMedia(
+    {
+      articles: titles.map((title, i) => ({
+        title,
+        url: "https://example.org/" + i,
+        seendate: "20261224T003000Z",
+      })),
+    },
+    ["1:VOO", "1:QQQ", "3:0050"],
+    time,
+  );
+  for (const [key, i] of [
+    ["1:VOO", 0],
+    ["1:QQQ", 1],
+    ["3:0050", 2],
+  ]) {
+    assert.deepEqual(
+      batch
+        .get(key)
+        .filter((a) => a.indexRelated)
+        .map((a) => a.title),
+      [titles[i]],
+    );
+    assert.equal(batch.get(key).length, i === 0 ? 2 : 1);
+  }
+  const queries = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const q = new URL(url).searchParams.get("q");
+    queries.push(q);
+    const headlines =
+      q === "標普500"
+        ? ["標普500創新高", "標普500季度展望", "標普500企業財報"]
+        : ["VOO 基金公告"];
+    return Response.json({
+      results: headlines.map((title, i) => ({
+        title,
+        url: "https://example.org/" + (q === "標普500" ? i : 4),
+        source: "example.org",
+        published_at: q === "標普500" ? "20261224003000" : "20261224001000",
+      })),
+    });
+  });
+  const result = await unzoiStories("fake", 1, "VOO", time);
+  assert.ok(queries.includes("標普500"));
+  assert.deepEqual(
+    result.articles.map((a) => !!a.indexRelated),
+    [false, true, true],
+  );
+});
+
+for (const local of [true, false])
+  test(
+    "official Taiwan sources ignore legacy credentials and share revenue snapshots in " +
+      (local ? "Vite" : "Worker"),
+    async (t) => {
+      const { default: monitor } = await import("../wrangler.monitor.json");
+      assert.equal(monitor.vars.NEWS_OFFICIAL_ONLY, "true");
+      const proxy = await localDatabase();
+      t.after(() => proxy.dispose());
+      const { DB } = proxy.env;
+      const { publishNews } = await import("../server/news.js");
+      const { revenueIndex } = await import("../server/official-news.js");
+      const row = {
+        公司代號: "2330",
+        出表日期: "1151217",
+        資料年月: "11511",
+        "營業收入-去年同月增減(%)": "-12.3456",
+        "營業收入-上月比較增減(%)": "0",
+      };
+      assert.equal(revenueIndex([row], "2026-12-18")["2330"], undefined);
+      assert.match(
+        revenueIndex([row], "2026-12-17")["2330"],
+        /2026 年 11 月營收資料更新.*-12.35%.*0.00%/,
+      );
+      await DB.prepare(
+        "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
+      ).run();
+      await DB.prepare(
+        "INSERT INTO user_preferences(user_id,settings,completed) VALUES('u','{\"news\":true,\"en\":false}',1)",
+      ).run();
+      await DB.prepare(
+        "INSERT INTO news_subscriptions VALUES('u',3,'2330','TSMC',1),('u',3,'2317','Foxconn',1)",
+      ).run();
+      const urls = [];
+      t.mock.method(globalThis, "fetch", async (url) => {
+        urls.push(url);
+        if (url.endsWith("t187ap05_L")) return Response.json([row]);
+        if (url.endsWith("t187ap04_L")) return Response.json([]);
+        if (url.includes("newsList"))
+          return new Response(
+            '標題,連結,日期\n"測試","https://www.twse.com.tw/zh/about/news/news/content.html?abcd","1151216"',
+          );
+        throw Error("Unexpected provider");
+      });
+      const env = {
+        DB,
+        ...monitor.vars,
+        NEWS_UNZOI_KEY: "fake",
+        NEWS_GDELT: "true",
+        NEWS_RSS_TW: "https://example.org/{symbol}",
+        localNewsTesting: local,
+      };
+      const result = await publishNews(env, Date.parse("2026-12-17T04:00Z"), {
+        manualUser: "u",
+        send: async () => "sent",
+      });
+      assert.equal(result.saved, 1);
+      assert.equal(result.sent, 1);
+      assert.equal(urls.length, 3);
+      assert.ok(
+        urls.every((u) => new URL(u).hostname.endsWith(".twse.com.tw")),
+      );
+      const rows = JSON.parse(
+        (await DB.prepare("SELECT snapshot FROM news_digests").first())
+          .snapshot,
+      );
+      assert.equal(
+        rows.find((r) => r.id === "2330").articles[0].dateOnly,
+        "2026-12-17",
+      );
+      assert.equal(rows.find((r) => r.id === "2317").articles.length, 0);
+    },
+  );
+
+test("local Currents filters previews, deduplicates and falls back only on empty Chinese results", async () => {
+  const { currentsStories } = await import("../server/currents.js");
+  const now = Date.now(),
+    languages = [];
+  const article = {
+    title: "台積電公布財報",
+    language: "zh",
+    description: "本季營收成長",
+    published: new Date(now).toISOString(),
+    url: "https://example.org/story",
+  };
+  const search = (rows, en = false) =>
+    currentsStories(
+      "fake",
+      3,
+      { id: "2330", name: "台積電" },
+      en,
+      now,
+      async (url) => {
+        const lang = new URL(url).searchParams.get("language");
+        languages.push(lang);
+        return Response.json({
+          news:
+            lang === "zh"
+              ? rows
+              : [
+                  {
+                    ...article,
+                    title: "TSMC reports earnings",
+                    description: "Quarterly results",
+                    language: "en",
+                  },
+                ],
+        });
+      },
+    );
+  const invalid = [
+    { ...article, url: "https://www.ptt.cc/a" },
+    { ...article, description: "undefined | site" },
+    { ...article, url: "javascript:void(0)" },
+    { ...article, published: new Date(now - 86400001).toISOString() },
+    { ...article, title: "另一家公司" },
+  ];
+  const { articles } = await search([
+    ...invalid,
+    article,
+    {
+      ...article,
+      title: article.title + " - 媒體",
+      url: "https://example.net/story",
+    },
+  ]);
+  assert.equal(articles.length, 1);
+  assert.equal(articles[0].excerpt, article.description);
+  assert.equal((await search(invalid)).articles[0].language, "en");
+  assert.equal((await search([article], true)).articles[0].language, "en");
+  assert.deepEqual(languages, ["zh", "zh", "en", "en"]);
+  await assert.rejects(
+    currentsStories(
+      "fake",
+      3,
+      { id: "2330" },
+      false,
+      now,
+      async () => new Response(null, { status: 503 }),
+    ),
+  );
+  assert.equal(
+    (
+      await currentsStories(
+        "fake",
+        3,
+        { id: "2330" },
+        false,
+        now,
+        async () => new Response(null, { status: 429 }),
+      )
+    ).limited,
+    true,
+  );
 });

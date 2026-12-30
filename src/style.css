@@ -788,6 +788,16 @@ form .danger {
   font-size: 14px;
   font-weight: 400;
 }
+.detail .index-label {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--tile);
+  color: var(--text);
+  font-size: 12px;
+  vertical-align: middle;
+}
 .detail h4 {
   font-size: 15px;
   line-height: 1.4;
@@ -1497,4 +1507,7 @@ body:has(.welcome) {
 .detail .sentiment.down,
 .green .detail .sentiment.up {
   color: #10bf7b;
+}
+.news-excerpt {
+  overflow-wrap: anywhere;
 }

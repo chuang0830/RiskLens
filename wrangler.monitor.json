@@ -12,6 +12,7 @@
   "ai": { "binding": "AI" },
   "vars": {
     "NEWS_ENABLED": "true",
+    "NEWS_OFFICIAL_ONLY": "true",
     "NEWS_FEED_LIMIT": "25",
     "NEWS_AI_LIMIT": "30"
   },

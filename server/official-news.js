@@ -1,3 +1,4 @@
+import { XMLParser } from "fast-xml-parser";
 import { cachedDataset, cachedFeed } from "./news-cache.js";
 import catalog from "./catalog-snapshot.json";
 const venues = new Map(catalog.TW.map(([id, , venue]) => [id, venue]));
@@ -18,7 +19,7 @@ async function read(url, headers) {
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw Error("Public data unavailable");
-  return response.json();
+  return url.endsWith("&output=atom") ? response.text() : response.json();
 }
 
 export function announcements(rows, secondary) {
@@ -143,6 +144,42 @@ async function sec(env, url) {
   throw Error("SEC busy");
 }
 
+// SEC fund series S000002839, ETF class C000092055. Never use the entire Vanguard registrant as VOO.
+export function vooFilings(xml, time) {
+  if (
+    typeof xml !== "string" ||
+    xml.length > 1000000 ||
+    /<!DOCTYPE|<!ENTITY/i.test(xml) ||
+    !xml.trimEnd().endsWith("</feed>")
+  )
+    throw Error("Invalid SEC feed");
+  const { feed } = new XMLParser({
+    parseTagValue: false,
+    isArray: (key) => key === "entry",
+  }).parse(xml);
+  if (feed?.["company-info"]?.cik !== "0000036405" || !feed.entry?.length)
+    throw Error("Unexpected fund feed");
+  const rows = feed.entry.map((entry) => {
+    const url = entry.content?.["filing-href"];
+    const published = Date.parse(entry.updated);
+    if (
+      !/^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/36405\/\d{18}\/\d{10}-\d{2}-\d{6}-index\.htm$/.test(
+        url,
+      ) ||
+      !Number.isFinite(published) ||
+      typeof entry.title !== "string"
+    )
+      throw Error("Invalid fund filing");
+    return {
+      title: "Vanguard 500 Index Fund (VOO) · " + entry.title.slice(0, 200),
+      source: "SEC EDGAR",
+      published,
+      url,
+    };
+  });
+  return latest(rows, time);
+}
+
 export async function officialNews(env, m, symbol, time, shared) {
   if (!hasOfficial(env, m)) throw Error("Missing source");
   if (m === 3) {
@@ -172,6 +209,16 @@ export async function officialNews(env, m, symbol, time, shared) {
       articles: latest(result.data[symbol] ?? [], time),
     };
   }
+  if (symbol === "VOO")
+    return cachedFeed(env, 1, symbol, "sec:S000002839", time, async () =>
+      vooFilings(
+        await sec(
+          env,
+          "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=S000002839&count=10&output=atom",
+        ),
+        time,
+      ),
+    );
   const result = await shared("sec", () =>
     cachedDataset(env, "sec", 24 * hour, async () =>
       companies(
@@ -195,4 +242,133 @@ export async function officialNews(env, m, symbol, time, shared) {
       time,
     ),
   );
+}
+
+// The TWSE release feed supplies a Taipei calendar date, not a publication time.
+// Only today's releases are guaranteed to fall inside the last 24 hours.
+export function taipeiDay(time) {
+  return new Date(time + 8 * hour).toISOString().slice(0, 10);
+}
+export function parseTwseReleases(csv, day) {
+  const [header, ...lines] = csv
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .split(/\r?\n/);
+  if (header !== "標題,連結,日期" || !lines.length)
+    throw Error("Unexpected TWSE releases");
+  const roc =
+    String(Number(day.slice(0, 4)) - 1911) + day.slice(5).replace("-", "");
+  const rows = [];
+  let valid = 0;
+  for (const line of lines) {
+    const match =
+      /^"((?:[^"]|"")+)","(https:\/\/www\.twse\.com\.tw\/zh\/about\/news\/news\/content\.html\?[a-f0-9]+)","(\d{7})"$/i.exec(
+        line,
+      );
+    if (!match) continue;
+    valid++;
+    if (match[3] !== roc) continue;
+    rows.push({
+      title: match[1].replaceAll('""', '"').trim().slice(0, 300),
+      url: match[2],
+      source: "臺灣證券交易所｜新聞稿",
+      dateOnly: day,
+      published: Date.parse(day + "T00:00:00+08:00"),
+    });
+  }
+  if (!valid) throw Error("No valid TWSE releases");
+  return rows;
+}
+export async function twseReleases(env, time, shared) {
+  const day = taipeiDay(time);
+  return shared("twse-releases:" + day, () =>
+    cachedDataset(env, "twse-releases:" + day, hour, async () => {
+      const response = await fetch(
+        "https://www.twse.com.tw/news/newsList?response=open_data",
+        { redirect: "manual", signal: AbortSignal.timeout(8000) },
+      );
+      if (!response.ok) throw Error("TWSE releases unavailable");
+      return parseTwseReleases(await response.text(), day);
+    }),
+  );
+}
+
+// The report date is the date of the published dataset, not a company's filing time.
+export function revenueIndex(rows, day) {
+  if (!Array.isArray(rows)) throw Error("Invalid revenue dataset");
+  const index = Object.create(null);
+  const roc =
+    String(Number(day.slice(0, 4)) - 1911) + day.slice(5).replace("-", "");
+  let valid = false;
+  for (const row of rows) {
+    const id = String(row?.公司代號 ?? "").trim();
+    const month = String(row?.資料年月 ?? "");
+    const published = String(row?.出表日期 ?? "");
+    if (
+      !/^\d{4}[A-Z0-9]*$/.test(id) ||
+      !/^\d{3}(0[1-9]|1[0-2])$/.test(month) ||
+      !/^\d{7}$/.test(published)
+    )
+      continue;
+    const changes = [];
+    for (const [label, key] of [
+      ["年增率", "營業收入-去年同月增減(%)"],
+      ["月增率", "營業收入-上月比較增減(%)"],
+    ]) {
+      const raw = String(row[key] ?? "").trim();
+      if (!/^[+-]?\d+(\.\d+)?$/.test(raw) || !Number.isFinite(Number(raw)))
+        continue;
+      changes.push(label + " " + Number(raw).toFixed(2) + "%");
+    }
+    if (!changes.length) continue;
+    valid = true;
+    if (published !== roc) continue;
+    index[id] =
+      id +
+      " " +
+      (Number(month.slice(0, 3)) + 1911) +
+      " 年 " +
+      Number(month.slice(3)) +
+      " 月營收資料更新｜" +
+      changes.join("，");
+  }
+  if (rows.length && !valid) throw Error("Unexpected revenue fields");
+  return index;
+}
+export async function monthlyRevenue(env, id, time, shared) {
+  const venue = venues.get(id);
+  if (!venue) return { articles: [] };
+  const secondary = venue === "TPEx";
+  const day = taipeiDay(time);
+  const key = "revenue:" + (secondary ? "tpex" : "twse") + ":" + day;
+  const result = await shared(key, () =>
+    cachedDataset(env, key, 6 * hour, async () =>
+      revenueIndex(
+        await read(
+          secondary
+            ? "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"
+            : "https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        ),
+        day,
+      ),
+    ),
+  );
+  if (result.limited) return result;
+  const title = result.data[id];
+  return {
+    articles: title
+      ? [
+          {
+            title,
+            dateOnly: day,
+            published: Date.parse(day + "T00:00:00+08:00"),
+            source: secondary
+              ? "證券櫃檯買賣中心｜上櫃公司每月營收"
+              : "臺灣證券交易所｜上市公司每月營收",
+            url:
+              "https://data.gov.tw/dataset/" + (secondary ? "56510" : "18420"),
+          },
+        ]
+      : [],
+  };
 }

@@ -1,3 +1,5 @@
+import { localNews } from "./server/currents.js";
+import monitor from "./wrangler.monitor.json";
 import { manualNews } from "./server/news.js";
 import { version } from "./package.json";
 import { testPush } from "./server/push.js";
@@ -30,7 +32,7 @@ function allowedDevHost({ headers, socket }) {
 }
 
 export default defineConfig(({ mode }) => {
-  const rss = loadEnv(mode, process.cwd(), "NEWS_");
+  const news = loadEnv(mode, process.cwd(), "NEWS_");
   const vapid = loadEnv(mode, process.cwd(), "VAPID_");
   const { VAPID_PUBLIC_KEY } = vapid;
   const { GOOGLE_CLIENT_ID } = loadEnv(mode, process.cwd(), "GOOGLE_CLIENT_ID");
@@ -63,6 +65,21 @@ export default defineConfig(({ mode }) => {
       {
         name: "local-google-auth",
         configureServer(server) {
+          const log = (msg) =>
+            server.config.logger.info("[RiskLens API] " + msg);
+          const print = server.printUrls.bind(server);
+          server.printUrls = () => {
+            print();
+            const base = server.resolvedUrls?.local[0];
+            if (base) log(base + "api/ (same port as frontend)");
+          };
+          server.httpServer?.once("listening", () => {
+            log(
+              "Backend listening on port " +
+                server.httpServer.address().port +
+                " (shared with Vite)",
+            );
+          });
           server.middlewares.use("/version.json", (_req, res) =>
             res
               .writeHead(200, {
@@ -71,6 +88,12 @@ export default defineConfig(({ mode }) => {
               })
               .end(JSON.stringify({ version })),
           );
+          const key = loadEnv(
+            mode,
+            process.cwd(),
+            "CURRENTS_API_KEY",
+          ).CURRENTS_API_KEY?.trim();
+          const currents = key ? localNews(key) : undefined;
           const routes = new Map([
             ["/api/auth", onRequest],
             ["/api/v1/push", push],
@@ -81,7 +104,7 @@ export default defineConfig(({ mode }) => {
           ]);
           let proxy, aiProxy;
           const localAI =
-            rss.NEWS_LOCAL_AI === "true"
+            news.NEWS_LOCAL_AI === "true"
               ? {
                   run: async (...args) => {
                     const service = await (aiProxy ??= getPlatformProxy({
@@ -111,6 +134,23 @@ export default defineConfig(({ mode }) => {
             )?.[1];
             const handler = id ? history : routes.get(path);
             if (!handler) return next();
+            const label =
+              req.method +
+              " " +
+              (id ? "/api/v1/trade-plans/assets/:id/daily-close" : path) +
+              (handler === push && req.url.endsWith("?news") ? "?news" : "");
+            const started = Date.now();
+            log(label + " started");
+            res.once("close", () =>
+              log(
+                label +
+                  " " +
+                  (res.writableFinished ? res.statusCode : "disconnected") +
+                  " in " +
+                  (Date.now() - started) +
+                  "ms",
+              ),
+            );
             try {
               const url = "http://" + req.headers.host;
               if (!allowedDevHost(req)) {
@@ -129,6 +169,7 @@ export default defineConfig(({ mode }) => {
                 request,
                 params: id ? { assetId: decodeURIComponent(id) } : {},
                 env: {
+                  currents,
                   GOOGLE_CLIENT_ID,
                   VAPID_PUBLIC_KEY,
                   MONITOR:
@@ -136,14 +177,41 @@ export default defineConfig(({ mode }) => {
                       ? {
                           fetch: async (request) => {
                             const bindings = {
-                              ...rss,
+                              NEWS_SEC_CONTACT: news.NEWS_SEC_CONTACT,
+                              NEWS_FEED_LIMIT: news.NEWS_FEED_LIMIT,
+                              NEWS_OFFICIAL_ONLY:
+                                monitor.vars.NEWS_OFFICIAL_ONLY,
                               ...vapid,
                               AI: localAI,
                               NEWS_AI_LIMIT: "30",
+                              localNewsTesting: true,
+                              currents,
                               DB: (await (proxy ??= getPlatformProxy())).env.DB,
                             };
-                            if (request.url === "https://monitor.internal/news")
-                              return manualNews(request, bindings);
+                            if (
+                              request.url === "https://monitor.internal/news"
+                            ) {
+                              log("Fetching news from providers");
+                              const response = await manualNews(
+                                request,
+                                bindings,
+                              );
+                              if (response.ok) {
+                                const result = await response.clone().json();
+                                log(
+                                  "News " +
+                                    result.status +
+                                    " saved=" +
+                                    result.saved +
+                                    " failedMarkets=" +
+                                    result.failed.length +
+                                    (result.networkError
+                                      ? " Unzoi connection failed"
+                                      : ""),
+                                );
+                              }
+                              return response;
+                            }
                             if (
                               !vapid.VAPID_PRIVATE_KEY ||
                               !vapid.VAPID_SUBJECT

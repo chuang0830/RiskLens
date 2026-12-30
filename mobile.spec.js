@@ -1335,12 +1335,13 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
     r.fulfill({
       json: [
         {
-          id: "2330",
-          name: "台積電",
+          id: "0050",
+          name: "元大台灣50",
           articles: [
             {
-              provider: "unzoi",
-              language: "zho",
+              indexRelated: true,
+              originalLanguage: "en",
+              language: "zh",
               title: "公告",
               published: time,
               source: "報社",
@@ -1372,8 +1373,10 @@ test("news push opens its own snapshot and hides positions for watch-only symbol
   await expect(p.locator(".detail dl")).toHaveCount(1);
   await expect(p.locator(".detail dl")).toContainText("+20.00%");
   await expect(p.locator(".detail article")).toContainText("公司發布公告。");
+  await expect(p.getByText("指數相關", { exact: true })).toBeVisible();
   await expect(p.locator(".detail article")).toContainText("AI 摘要");
   await expect(p.getByText("English headline")).toHaveCount(0);
+  await expect(p.getByRole("link", { name: "英文原文 ↗" })).toBeVisible();
   await expect(
     p.locator(".detail section").filter({ hasText: "2454" }),
   ).toContainText("整理當下無法取得新聞");
@@ -1429,6 +1432,7 @@ test("manual news refresh shows source and delivery status", async ({
           missing: [],
           empty: [],
           failed: [],
+          details: [{ market: 3, id: "2330", states: ["empty"] }],
         },
         {
           status: "complete",
@@ -1447,6 +1451,7 @@ test("manual news refresh shows source and delivery status", async ({
           failed: [],
           empty: [],
           aiLimited: true,
+          details: [{ market: 3, id: "2330", states: ["unavailable"] }],
         },
         {
           status: "complete",
@@ -1460,6 +1465,16 @@ test("manual news refresh shows source and delivery status", async ({
             { market: 3, id: "2317", states: ["empty"] },
           ],
         },
+        {
+          status: "complete",
+          networkError: true,
+          saved: 0,
+          sent: 0,
+          empty: [],
+          failed: [1],
+          missing: [],
+          retryAfterMs: 300000,
+        },
         { status: "cooldown", retryAfterMs: 300000 },
       ][count++],
     }),
@@ -1471,23 +1486,50 @@ test("manual news refresh shows source and delivery status", async ({
   await expect(p.getByText(/尚未設定可用的新聞來源/)).toBeVisible();
   await refresh.click();
   await expect(p.getByText(/已新增 1 則至推播紀錄/)).toBeVisible();
+  await expect(p.getByText(/台股近 24 小時查無相關新聞/)).toHaveCount(0);
   await refresh.click();
   await expect(p.getByText(/今日新聞查詢額度已用完/)).toBeVisible();
   await refresh.click();
   await expect(p.getByText(/今日 AI 摘要額度已用完/)).toBeVisible();
+  await expect(p.getByText(/台股部分新聞來源或翻譯暫時無法使用/)).toBeVisible();
+  await expect(p.getByText(/台股無法取得新聞/)).toHaveCount(0);
   await refresh.click();
-  await expect(p.getByText(/台股 2330 無法取得新聞/)).toBeVisible();
+  await expect(p.getByText(/台股無法取得新聞/)).toBeVisible();
   await p.clock.install();
-  await expect(p.getByText(/台股 2317 近 24 小時查無相關新聞/)).toBeVisible();
+  await expect(p.getByText(/2330|2317/)).toHaveCount(0);
   await refresh.click();
   await expect(
     p.getByRole("button", { name: "05:00 後可取得" }),
   ).toBeDisabled();
+  await expect(p.getByText(/美股無法取得新聞/)).toBeVisible();
+  await p.getByRole("button", { name: "返回", exact: true }).click();
+  await p.getByRole("button", { name: "設定", exact: true }).click();
+  await expect(p.getByText(/美股無法取得新聞/)).toBeVisible();
   await p.clock.fastForward(61000);
   await expect(
     p.getByRole("button", { name: "03:59 後可取得" }),
   ).toBeDisabled();
   await p.clock.fastForward(239000);
+  await expect(refresh).toBeEnabled();
+  await refresh.click();
+  await expect(p.getByText(/本次查詢已送出/)).toBeVisible();
+  await p.clock.fastForward(300000);
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  await p.route("**/api/v1/push?news", async (r) => {
+    await pending;
+    await r.abort().catch(() => {});
+  });
+  const sent = p.waitForRequest("**/api/v1/push?news");
+  await refresh.click();
+  await sent;
+  await p.clock.fastForward(12000);
+  await expect(p.getByRole("button", { name: /取得中… 12s/ })).toBeDisabled();
+  await p.clock.fastForward(48000);
+  release();
+  await expect(p.getByText(/等候新聞回應超過 60 秒/)).toBeVisible();
   await expect(refresh).toBeEnabled();
   await p.getByRole("switch", { name: "個股訊息" }).click();
   await expect(refresh).toHaveCount(0);

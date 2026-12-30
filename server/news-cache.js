@@ -3,6 +3,13 @@ const day = 24 * hour;
 const defaults = { feed: 25, ai: 30 };
 
 function limit(env, kind) {
+  // Vite provides this boolean internally. Keep counting local calls for diagnostics.
+  if (
+    kind === "feed" &&
+    env.localNewsTesting === true &&
+    env.NEWS_FEED_LIMIT === undefined
+  )
+    return Infinity;
   const value =
     env[kind === "feed" ? "NEWS_FEED_LIMIT" : "NEWS_AI_LIMIT"] ??
     defaults[kind];
@@ -15,9 +22,13 @@ async function reserve(env, kind, now) {
   if (!cap) return false;
   const row = await env.DB.prepare(
     `INSERT INTO news_usage(utc_day,kind,calls) VALUES(?,?,1)
- ON CONFLICT(utc_day,kind) DO UPDATE SET calls=calls+1 WHERE calls<? RETURNING calls`,
+ ON CONFLICT(utc_day,kind) DO UPDATE SET calls=calls+1 WHERE (?3 IS NULL OR calls<?3) RETURNING calls`,
   )
-    .bind(new Date(now).toISOString().slice(0, 10), kind, cap)
+    .bind(
+      new Date(now).toISOString().slice(0, 10),
+      kind,
+      Number.isFinite(cap) ? cap : null,
+    )
     .first();
   return Boolean(row);
 }
@@ -114,7 +125,15 @@ async function cached(env, kind, keys, ttl, now, load, acquire) {
   return { values, limited };
 }
 
-export async function cachedFeed(env, market, symbol, source, time, load) {
+export async function cachedFeed(
+  env,
+  market,
+  symbol,
+  source,
+  time,
+  load,
+  acquire,
+) {
   const key = "feed:" + market + ":" + symbol + ":" + (await digest(source));
   const { values, limited } = await cached(
     env,
@@ -136,7 +155,9 @@ export async function cachedFeed(env, market, symbol, source, time, load) {
               provider,
               language,
               storyId,
+              indexRelated,
             }) => ({
+              ...(indexRelated ? { indexRelated: true } : {}),
               ...(provider === "unzoi" ? { provider, language, storyId } : {}),
               title,
               source,
@@ -147,6 +168,7 @@ export async function cachedFeed(env, market, symbol, source, time, load) {
         ],
       ]);
     },
+    acquire,
   );
   if (limited) return { limited: true, articles: [] };
   if (!values.has(key)) throw Error("News refresh in progress");
@@ -163,7 +185,10 @@ export async function cachedSummaries(env, articles, en, load) {
   const keys = await Promise.all(
     articles.map(
       async (a) =>
-        "summary:v1:" + (en ? "en" : "zh") + ":" + (await digest(a.title)),
+        "summary:v1:" +
+        (a.translate ? "en-to-zh" : en ? "en" : "zh") +
+        ":" +
+        (await digest(a.title)),
     ),
   );
   const { values, limited } = await cached(
@@ -175,8 +200,13 @@ export async function cachedSummaries(env, articles, en, load) {
     async (owned) => {
       const output = await load(owned.map((k) => articles[keys.indexOf(k)]));
       const results = new Map();
-      output.forEach(({ summary, tone }, i) => {
-        if (summary) results.set(owned[i], { summary, tone });
+      output.forEach(({ summary, tone, translatedTitle }, i) => {
+        if (summary)
+          results.set(owned[i], {
+            summary,
+            tone,
+            ...(translatedTitle ? { translatedTitle } : {}),
+          });
       });
       return results;
     },
@@ -204,7 +234,7 @@ export async function cachedDataset(env, name, ttl, load) {
 
 // A shared request can fill multiple independent symbol caches.
 export async function cachedMedia(env, symbols, time, load, acquire) {
-  const keys = symbols.map((s) => "media:v1:" + s);
+  const keys = symbols.map((s) => "media:v2:" + s);
   const { values, limited } = await cached(
     env,
     "feed",
