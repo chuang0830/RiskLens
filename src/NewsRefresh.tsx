@@ -78,8 +78,8 @@ export function NewsRefresh({
       );
     if (result.status === "cooldown")
       return t(
-        "每 5 分鐘可取得一次新聞，請稍後再試。",
-        "Please wait five minutes between requests.",
+        "請等倒數結束後再取得新聞。",
+        "Please wait until the countdown ends before fetching news again.",
       );
     const names = en
       ? ["", "US", "Crypto", "Taiwan"]

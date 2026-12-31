@@ -514,7 +514,14 @@ export async function mediaBatch(env, keys, time, timeoutMs = 10000) {
   );
 }
 
-const refreshInterval = 300_000;
+export function newsRefreshInterval(env) {
+  const minutes = String(env.NEWS_REFRESH_MINUTES ?? "").trim();
+  return /^\d{1,4}$/.test(minutes) &&
+    Number(minutes) >= 1 &&
+    Number(minutes) <= 1440
+    ? Number(minutes) * 60_000
+    : 300_000;
+}
 export async function publishNews(
   env,
   time,
@@ -523,6 +530,7 @@ export async function publishNews(
     quote = readQuote,
     send = deliver,
     manualUser = null,
+    legacySearch = null,
   } = {},
 ) {
   const local =
@@ -571,8 +579,7 @@ export async function publishNews(
   }
   const hasBase = (m, id) =>
     !!currents || hasOfficial(env, m) || (m === 2 && id === "BTC");
-  const unzoi =
-    !officialOnly && feed === headlines && Boolean(env.NEWS_UNZOI_KEY?.trim());
+  const unzoi = !officialOnly && feed === headlines && legacySearch;
   const gdelt =
     !officialOnly && feed === headlines && env.NEWS_GDELT === "true";
   const media = unzoi || gdelt;
@@ -598,6 +605,7 @@ export async function publishNews(
     )
       return { ...outcome, status: "unconfigured" };
     if (env.localNewsTesting !== true) {
+      const refreshInterval = newsRefreshInterval(env);
       const accepted = await db
         .prepare(
           "INSERT INTO news_refresh(user_id,requested_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET requested_at=excluded.requested_at WHERE requested_at<=? RETURNING user_id",
@@ -722,8 +730,7 @@ export async function publishNews(
     let transient = false;
     let networkError;
     if (unzoi) {
-      extra = await unzoiStories(
-        env.NEWS_UNZOI_KEY,
+      extra = await unzoi(
         m,
         id,
         time,

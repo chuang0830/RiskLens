@@ -392,13 +392,14 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
       response: { results: [{ tone: 0, summary: "ABC 公告" }] },
     }),
   };
+  env.NEWS_REFRESH_MINUTES = "2";
   const before = calls.length;
   const result = await (await refresh(b, "b")).json();
   assert.equal(result.saved, 1);
   assert.equal(result.sent, 1);
   const cooldown = await (await refresh(b, "b")).json();
   assert.equal(cooldown.status, "cooldown");
-  assert.ok(result.retryAfterMs > 0 && result.retryAfterMs <= 300000);
+  assert.ok(result.retryAfterMs > 110000 && result.retryAfterMs <= 120000);
   assert.ok(
     cooldown.retryAfterMs > 0 && cooldown.retryAfterMs <= result.retryAfterMs,
   );
@@ -1477,8 +1478,8 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
   const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const DB = proxy.env.DB;
-  const { publishNews } = await import("../server/news.js");
-  const env = { DB, NEWS_GDELT: "true", NEWS_UNZOI_KEY: "fake" };
+  const { publishNews, unzoiStories } = await import("../server/news.js");
+  const env = { DB, NEWS_GDELT: "true" };
   const now = Date.parse("2026-12-24T01:00:00Z");
   await DB.prepare(
     "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
@@ -1539,6 +1540,7 @@ test("Taiwan refresh distinguishes no matches, fallback and outages per symbol",
     mode = next;
     await DB.prepare("DELETE FROM news_cache").run();
     return publishNews(env, now + i * 301000, {
+      legacySearch: unzoiStories.bind(null, "fake"),
       manualUser: "u",
       send: async () => {
         sent++;
@@ -1598,10 +1600,10 @@ test("VOO uses the SEC fund series and distinguishes partial coverage from no ne
   const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const DB = proxy.env.DB;
-  const { publishNews } = await import("../server/news.js");
+  const { publishNews, unzoiStories } = await import("../server/news.js");
   const env = {
     DB,
-    NEWS_UNZOI_KEY: "fake",
+
     AI: {
       run: async () => ({
         response: { results: [{ summary: "ETF inflows", tone: 1 }] },
@@ -1675,6 +1677,7 @@ test("VOO uses the SEC fund series and distinguishes partial coverage from no ne
     mode = state;
     await DB.prepare("DELETE FROM news_cache").run();
     return publishNews(env, Date.parse("2026-12-24T01:00Z") + 301000 * i, {
+      legacySearch: unzoiStories.bind(null, "fake"),
       manualUser: "u",
       send: async () => "skipped",
     });
@@ -1710,7 +1713,7 @@ test("Chinese digest only translates when no Chinese article exists and local te
   const proxy = await localDatabase();
   t.after(() => proxy.dispose());
   const DB = proxy.env.DB;
-  const { publishNews } = await import("../server/news.js");
+  const { publishNews, unzoiStories } = await import("../server/news.js");
   const time = Date.parse("2026-12-18T01:00:00Z");
   await DB.prepare(
     "INSERT INTO users(id,identity_subject,status,role,created_at) VALUES('u','g:u','ACTIVE','USER','2026')",
@@ -1727,7 +1730,7 @@ test("Chinese digest only translates when no Chinese article exists and local te
   const env = {
     DB,
     localNewsTesting: true,
-    NEWS_UNZOI_KEY: "fake",
+
     AI: {
       run: async (_, input) => {
         calls++;
@@ -1763,6 +1766,7 @@ test("Chinese digest only translates when no Chinese article exists and local te
   });
   async function run(i) {
     const result = await publishNews(env, time + i * 1000, {
+      legacySearch: unzoiStories.bind(null, "fake"),
       manualUser: "u",
       send: async () => "skipped",
     });
@@ -1813,6 +1817,7 @@ test("Chinese digest only translates when no Chinese article exists and local te
       .bind(JSON.stringify({ news: true, en }))
       .run();
     const limited = await publishNews(env, time + 5000 + Number(en), {
+      legacySearch: unzoiStories.bind(null, "fake"),
       manualUser: "u",
     });
     assert.equal(limited.feedLimited, true);
@@ -1912,7 +1917,8 @@ for (const local of [true, false])
       (local ? "Vite" : "Worker"),
     async (t) => {
       const { default: monitor } = await import("../wrangler.monitor.json");
-      assert.equal(monitor.vars.NEWS_OFFICIAL_ONLY, "true");
+      assert.equal(monitor.keep_vars, true);
+      assert.equal(monitor.vars, undefined);
       const proxy = await localDatabase();
       t.after(() => proxy.dispose());
       const { DB } = proxy.env;
@@ -1952,8 +1958,8 @@ for (const local of [true, false])
       });
       const env = {
         DB,
-        ...monitor.vars,
-        NEWS_UNZOI_KEY: "fake",
+        NEWS_OFFICIAL_ONLY: "true",
+
         NEWS_GDELT: "true",
         NEWS_RSS_TW: "https://example.org/{symbol}",
         localNewsTesting: local,
@@ -2164,4 +2170,12 @@ test("production Currents shares scheduled queries and only keeps references for
   assert.equal((await read())[0].articles.length, 1);
   assert.equal((await read())[0].limited, true);
   assert.equal(calls, 4);
+});
+
+test("Cloudflare controls news refresh minutes without changing the default", async () => {
+  const { newsRefreshInterval } = await import("../server/news.js");
+  for (const value of [undefined, "", "0", "-1", "ten", "1.5", "1441"])
+    assert.equal(newsRefreshInterval({ NEWS_REFRESH_MINUTES: value }), 300000);
+  assert.equal(newsRefreshInterval({ NEWS_REFRESH_MINUTES: " 10 " }), 600000);
+  assert.equal(newsRefreshInterval({ NEWS_REFRESH_MINUTES: "1" }), 60000);
 });

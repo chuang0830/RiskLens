@@ -1,5 +1,4 @@
 import { localNews, readCurrents } from "./server/currents.js";
-import monitor from "./wrangler.monitor.json";
 import { manualNews } from "./server/news.js";
 import { version } from "./package.json";
 import { testPush } from "./server/push.js";
@@ -179,8 +178,7 @@ export default defineConfig(({ mode }) => {
                             const bindings = {
                               NEWS_SEC_CONTACT: news.NEWS_SEC_CONTACT,
                               NEWS_FEED_LIMIT: news.NEWS_FEED_LIMIT,
-                              NEWS_OFFICIAL_ONLY:
-                                monitor.vars.NEWS_OFFICIAL_ONLY,
+                              NEWS_OFFICIAL_ONLY: "true",
                               ...vapid,
                               AI: localAI,
                               NEWS_AI_LIMIT: "30",
@@ -210,10 +208,7 @@ export default defineConfig(({ mode }) => {
                                     " saved=" +
                                     result.saved +
                                     " failedMarkets=" +
-                                    result.failed.length +
-                                    (result.networkError
-                                      ? " Unzoi connection failed"
-                                      : ""),
+                                    result.failed.length,
                                 );
                               }
                               return response;
