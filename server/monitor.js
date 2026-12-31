@@ -1,5 +1,5 @@
 import { readCurrents } from "./currents.js";
-import { manualNews, publishNews } from "./news.js";
+import { publishNews } from "./news.js";
 import Decimal from "decimal.js";
 import {
   createWindowReader,
@@ -111,9 +111,7 @@ export default {
       request.url === "https://monitor.internal/currents"
     )
       return readCurrents(request, env);
-    return request.url === "https://monitor.internal/news"
-      ? manualNews(request, env)
-      : testPush(request, env);
+    return testPush(request, env);
   },
   async scheduled(event, env) {
     // Give time-sensitive price alerts first use of the Worker request budget.

@@ -332,7 +332,9 @@ export function Preferences({
             )}
           </div>
         )}
-        {p.news && <NewsRefresh en={p.en} received={test} />}
+        {import.meta.env.DEV && p.news && (
+          <NewsRefresh en={p.en} received={test} />
+        )}
         <Row title={t("測試通知", "Test notification")}>
           <button
             className="pill"
@@ -528,10 +530,14 @@ export function Inbox({
           const ids = [...data.events, ...(data.digests ?? [])]
             .filter((e) => e.id && e.readAt === null)
             .map((e) => e.id);
-          if (ids.length || data.testUnread) {
+          for (
+            let i = 0;
+            i < ids.length || (i === 0 && data.testUnread);
+            i += 100
+          ) {
             await pushApi("PATCH", undefined, undefined, {
-              ids,
-              testTime: data.testUnread ? data.testTime : undefined,
+              ids: ids.slice(i, i + 100),
+              testTime: i === 0 && data.testUnread ? data.testTime : undefined,
             });
           }
           if (active) mark(true);

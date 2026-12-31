@@ -210,6 +210,7 @@ export async function readCurrents(request, env) {
   for (const item of snapshot) {
     const selection = item.currents;
     if (!selection) continue;
+    item.originalCount = selection.ids.length;
     delete item.currents;
     if (Date.now() - time > 29 * 86400000) {
       item.expired = true;

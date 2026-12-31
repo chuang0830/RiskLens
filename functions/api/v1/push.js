@@ -1,3 +1,4 @@
+import { recentNews, recentAlerts } from "../../../server/inbox.js";
 import { onRequest as session } from "../auth.js";
 import { validEndpoint } from "../../../server/push.js";
 export async function onRequest({ env, request }) {
@@ -32,6 +33,7 @@ export async function onRequest({ env, request }) {
     .first();
   if (!user) return reply(null, 403);
   if (method === "POST" && new URL(request.url).searchParams.has("news")) {
+    if (env.localNewsTesting !== true) return reply(null, 404);
     if (!env.MONITOR) return reply({ status: "unconfigured" });
     const result = await env.MONITOR.fetch(
       new Request("https://monitor.internal/news", {
@@ -96,23 +98,36 @@ export async function onRequest({ env, request }) {
       if (!row) return reply(null, 404);
       const snapshot = record ? row.snapshot : JSON.parse(row.snapshot);
       if (!snapshot.some((item) => item.currents)) return reply(snapshot);
-      if (!env.MONITOR) return reply(null, 503);
-      const response = await env.MONITOR.fetch(
-        new Request("https://monitor.internal/currents", {
-          method: "POST",
-          body: JSON.stringify({
-            snapshot,
-            market: row.market,
-            time: row.time,
-          }),
-        }),
+      // A failed provider or binding must not hide the owner's saved positions.
+      if (env.MONITOR) {
+        try {
+          const response = await env.MONITOR.fetch(
+            new Request("https://monitor.internal/currents", {
+              method: "POST",
+              body: JSON.stringify({
+                snapshot,
+                market: row.market,
+                time: row.time,
+              }),
+            }),
+          );
+          if (response.ok) return reply(await response.json());
+        } catch {
+          console.warn("Currents digest reader unavailable");
+        }
+      }
+      return reply(
+        snapshot.map(({ currents, ...item }) =>
+          currents
+            ? { ...item, originalCount: currents.ids.length, unavailable: true }
+            : item,
+        ),
       );
-      return response.ok ? reply(await response.json()) : reply(null, 502);
     }
     const [events, tests, digests] = await db.batch([
       db
         .prepare(
-          `SELECT e.id,a.symbol,a.quote_currency AS currency,e.side,e.observed_at AS time,e.level,e.observed_price AS observed,e.read_at AS readAt FROM asset_alert_events e JOIN assets a ON a.id=e.asset_id WHERE e.user_id=? AND e.level IS NOT NULL ORDER BY observed_at DESC,e.id DESC LIMIT 100`,
+          `SELECT e.id,a.symbol,a.quote_currency AS currency,e.side,e.observed_at AS time,e.level,e.observed_price AS observed,e.read_at AS readAt FROM (${recentAlerts("?1", "id,asset_id,side,observed_at,level,observed_price,read_at")}) e JOIN assets a ON a.id=e.asset_id ORDER BY observed_at DESC,e.id DESC`,
         )
         .bind(user.id),
       db
@@ -120,7 +135,7 @@ export async function onRequest({ env, request }) {
         .bind(user.id),
       db
         .prepare(
-          "SELECT id,market,CASE WHEN session_day LIKE 'manual-%' THEN session_day END AS batch,published_at AS time,preview,read_at AS readAt FROM news_digests WHERE user_id=? ORDER BY published_at DESC,id DESC LIMIT 30",
+          `SELECT id,market,CASE WHEN session_day LIKE 'manual-%' THEN session_day END AS batch,published_at AS time,preview,read_at AS readAt FROM (${recentNews("?1", "id,market,session_day,published_at,preview,read_at")}) ORDER BY published_at DESC,id DESC`,
         )
         .bind(user.id),
     ]);
@@ -138,7 +153,7 @@ export async function onRequest({ env, request }) {
           readAt,
         })),
         ...digests.results,
-      ].slice(0, 30),
+      ],
       testTime: test?.accepted_at,
       testUnread: !!test?.accepted_at && test.accepted_at > (test.read_at ?? 0),
     });

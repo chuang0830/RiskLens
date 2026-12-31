@@ -172,6 +172,7 @@ export default defineConfig(({ mode }) => {
                 params: id ? { assetId: decodeURIComponent(id) } : {},
                 env: {
                   currents,
+                  localNewsTesting: true,
                   GOOGLE_CLIENT_ID,
                   VAPID_PUBLIC_KEY,
                   MONITOR:

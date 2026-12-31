@@ -165,10 +165,23 @@ function App({ fresh = false }: { fresh?: boolean }) {
   const { prefs, patch } = usePreferences();
   useEffect(() => {
     if (!fresh) return;
+    const sw = navigator.serviceWorker;
+    if (!sw?.addEventListener) return;
+    let lastToken: string | undefined;
+    const ready = () => {
+      if (!document.hidden)
+        sw.controller?.postMessage({ type: "risklens-inbox-ready" });
+    };
     const onClick = (event: MessageEvent) => {
-      const { type, id } = event.data ?? {};
+      const { type, id, token } = event.data ?? {};
       if (type !== "risklens-open-inbox" || typeof id !== "string" || !id)
         return;
+      if (token && document.hidden) return;
+      if (token && lastToken === token) {
+        event.ports[0]?.postMessage(id);
+        return;
+      }
+      lastToken = token;
       params.set("inbox", id);
       history.replaceState(null, "", "/?inbox=" + encodeURIComponent(id));
       selectEvent(id);
@@ -176,9 +189,17 @@ function App({ fresh = false }: { fresh?: boolean }) {
       open("通知中心");
       event.ports[0]?.postMessage(id);
     };
-    navigator.serviceWorker?.addEventListener?.("message", onClick);
-    return () =>
-      navigator.serviceWorker?.removeEventListener?.("message", onClick);
+    sw.addEventListener("message", onClick);
+    document.addEventListener("visibilitychange", ready);
+    window.addEventListener("focus", ready);
+    window.addEventListener("pageshow", ready);
+    ready();
+    return () => {
+      sw.removeEventListener("message", onClick);
+      document.removeEventListener("visibilitychange", ready);
+      window.removeEventListener("focus", ready);
+      window.removeEventListener("pageshow", ready);
+    };
   }, [fresh]);
   const { en, hidden, base, visible } = prefs,
     t = language(en);

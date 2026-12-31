@@ -1594,9 +1594,9 @@ test("warm notification click switches markets, retries late records and keeps a
   await p.goto("http://127.0.0.1:5186/");
   await p.getByText("新增第一筆持倉", { exact: true }).click();
   await p.getByLabel("代號").fill("VOO");
-  const click = (id) =>
+  const click = (id, token) =>
     p.evaluate(
-      (id) =>
+      ({ id, token }) =>
         new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
           port1.onmessage = (e) => {
@@ -1605,12 +1605,12 @@ test("warm notification click switches markets, retries late records and keeps a
           };
           navigator.serviceWorker.dispatchEvent(
             new MessageEvent("message", {
-              data: { type: "risklens-open-inbox", id },
+              data: { type: "risklens-open-inbox", id, token },
               ports: [port2],
             }),
           );
         }),
-      id,
+      { id, token },
     );
   expect(await click("news2")).toBe("news2");
   await expect(
@@ -1622,6 +1622,42 @@ test("warm notification click switches markets, retries late records and keeps a
     p.locator(".detail h2").filter({ hasText: "news1" }),
   ).toBeVisible();
   await expect(p.locator(".detail nav [aria-pressed=true]")).toHaveText("美股");
+  await p.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "risklens-open-inbox", id: "news2", token: "resume" },
+      }),
+    );
+    Object.defineProperty(navigator.serviceWorker, "controller", {
+      configurable: true,
+      value: {
+        postMessage(data) {
+          if (data.type === "risklens-inbox-ready")
+            navigator.serviceWorker.dispatchEvent(
+              new MessageEvent("message", {
+                data: {
+                  type: "risklens-open-inbox",
+                  id: "news2",
+                  token: "resume",
+                },
+              }),
+            );
+        },
+      },
+    });
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete navigator.serviceWorker.controller;
+  });
+  await expect(p.locator(".detail nav [aria-pressed=true]")).toHaveText("加密");
+  await expect(p.locator(".detail h2")).toContainText("news2");
+  await p.getByText("返回", { exact: true }).click();
+  await click("news2", "resume");
+  await expect(p.locator(".detail")).toHaveCount(0);
   await click("stop");
   await expect(p.getByRole("heading", { name: /VOO 停損通知/ })).toBeVisible();
   await p.getByText("返回", { exact: true }).click();

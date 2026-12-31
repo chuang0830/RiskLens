@@ -385,6 +385,21 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
   const refresh = (cookie, id) =>
     api(cookie, id, "POST", { user: "a" }, "?news");
   assert.equal((await refresh(b, "a")).status, 409);
+  assert.equal((await refresh(b, "b")).status, 404);
+  assert.equal(
+    (
+      await worker.fetch(
+        new Request("https://monitor.internal/news", { method: "POST" }),
+        env,
+      )
+    ).status,
+    404,
+  );
+  const { manualNews } = await import("../server/news.js");
+  env.localNewsTesting = true;
+  env.MONITOR = {
+    fetch: (req) => manualNews(req, { ...env, localNewsTesting: false }),
+  };
   assert.equal((await (await refresh(b, "b")).json()).status, "unconfigured");
   env.NEWS_RSS_US = "https://publisher.example/{symbol}";
   env.AI = {
@@ -412,6 +427,64 @@ test("Google sessions, D1 owner isolation, version conflicts and v1 ledger repla
     (await api(a, "a", "GET", undefined, "?digest=" + manual.id)).status,
     404,
   );
+  // More than 30 digests and 100 price alerts must not hide a six-day-old push.
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE news_digests SET read_at=1"),
+    env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<31)
+    INSERT INTO news_digests(id,user_id,market,session_day,published_at,preview,snapshot,read_at)
+    SELECT 'news-'||i,(SELECT id FROM users WHERE identity_subject='google:a'),1,'manual-test-'||i,? - i*17000000,'','[]',CASE WHEN i<31 THEN 1 END FROM n`,
+    ).bind(now),
+    env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<100)
+    INSERT INTO asset_alert_events(id,user_id,asset_id,side,armed_id,observed_at,delivery,level,read_at)
+    SELECT 'alert-'||i,(SELECT id FROM users WHERE identity_subject='google:a'),asset_id,'stop','arm-'||i,? - i*5000000,'sent','1',CASE WHEN i<100 THEN 1 END FROM n CROSS JOIN (SELECT asset_id FROM asset_alert_events LIMIT 1)`,
+    ).bind(now),
+  ]);
+  const list = await (await api(a, "a")).json();
+  assert.ok(list.digests.some((d) => d.id === "news-31"));
+  assert.ok(list.events.some((e) => e.id === "alert-100"));
+  assert.equal(
+    new Set(list.digests.map((d) => d.id)).size,
+    list.digests.length,
+  );
+  assert.ok((await read()).unread);
+  await api(a, "a", "PATCH", { ids: ["news-31"] });
+  assert.ok((await read()).unread);
+  await api(a, "a", "PATCH", { ids: ["alert-100"] });
+  assert.equal((await read()).unread, false);
+  await env.DB.prepare("UPDATE news_digests SET snapshot=? WHERE id='news-31'")
+    .bind(
+      JSON.stringify([
+        {
+          id: "ABC",
+          articles: [],
+          position: { q: "2" },
+          currents: { ids: ["ref1", "ref2"], language: "zh" },
+        },
+      ]),
+    )
+    .run();
+  delete env.localNewsTesting;
+  const previousMonitor = env.MONITOR;
+  env.MONITOR = { fetch: async () => new Response(null, { status: 503 }) };
+  const fallback = await (
+    await api(a, "a", "GET", undefined, "?digest=news-31")
+  ).json();
+  assert.deepEqual(fallback, [
+    {
+      id: "ABC",
+      articles: [],
+      position: { q: "2" },
+      originalCount: 2,
+      unavailable: true,
+    },
+  ]);
+  env.MONITOR = previousMonitor;
+  const other = await (await api(b, "b")).json();
+  assert.ok(!other.digests.some((d) => d.id === "news-31"));
+  assert.ok(!other.events.some((e) => e.id === "alert-100"));
   assert.equal((await api(b, "b", "DELETE", sub)).status, 200);
 });
 
@@ -2168,7 +2241,10 @@ test("production Currents shares scheduled queries and only keeps references for
     1,
   );
   assert.equal((await read())[0].articles.length, 1);
-  assert.equal((await read())[0].limited, true);
+  const [limited] = await read();
+  assert.equal(limited.limited, true);
+  assert.equal(limited.originalCount, 1);
+  assert.equal(limited.currents, undefined);
   assert.equal(calls, 4);
 });
 
@@ -2217,9 +2293,9 @@ test("push clicks focus a live client and navigate only on missing acknowledgeme
     clearTimeout,
   });
   let job;
-  function click(tag) {
+  function click(tag, data) {
     listeners.notificationclick({
-      notification: { tag, close() {} },
+      notification: { tag, data, close() {} },
       waitUntil(p) {
         job = p;
       },
@@ -2238,6 +2314,33 @@ test("push clicks focus a live client and navigate only on missing acknowledgeme
   client.focus = async () => {
     throw Error("closed");
   };
+  ack = true;
+  await click("", { id: "crypto" });
+  assert.equal(actions.at(-1), "crypto");
+  client.focus = () => new Promise(() => {});
+  client.id = "pwa";
+  const deliver = client.postMessage;
+  let firstToken;
+  client.postMessage = (data, ports) => {
+    if (firstToken) {
+      assert.equal(data.token, firstToken);
+      return deliver(data, ports);
+    }
+    firstToken = data.token;
+    ports[0].close();
+    queueMicrotask(() =>
+      listeners.message({
+        source: client,
+        data: { type: "risklens-inbox-ready" },
+      }),
+    );
+  };
+  await click("resume");
+  assert.equal(actions.at(-1), "resume");
+  client.postMessage = () => {
+    throw Error("discarded");
+  };
+  client.navigate = async () => null;
   await click("news3");
   assert.equal(actions.at(-1), "new");
 });

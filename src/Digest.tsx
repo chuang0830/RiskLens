@@ -63,6 +63,7 @@ type Item = {
   unavailable?: boolean;
   expired?: boolean;
   limited?: boolean;
+  originalCount?: number;
   incomplete?: boolean;
   articles: Article[];
   position?: {
@@ -237,27 +238,43 @@ export function Digest({
             )}
             {!articles.length && (
               <aside>
+                {h.originalCount !== undefined && (
+                  <div>
+                    {t(
+                      `推播當時共 ${h.originalCount} 篇新聞`,
+                      `Original digest · ${h.originalCount} ${h.originalCount === 1 ? "article" : "articles"}`,
+                    )}
+                  </div>
+                )}
                 {h.expired
                   ? t(
                       "原新聞已無法取回。",
                       "Original news no longer available.",
                     )
                   : h.limited
-                    ? t("新聞查詢額度已用完", "Daily news limit reached")
-                    : h.unavailable
+                    ? t(
+                        "今日新聞查詢額度已用完，額度重置後可再試。",
+                        "Daily news limit reached. Try again after the quota resets.",
+                      )
+                    : h.unavailable && h.originalCount !== undefined
                       ? t(
-                          "整理當下無法取得新聞。",
-                          "News was unavailable when this digest was prepared.",
+                          "暫時無法重新取得新聞，請稍後再試。",
+                          "Could not reload these articles. Try again later.",
                         )
-                      : h.articles.length
+                      : h.unavailable
                         ? t(
-                            "這則紀錄沒有中文新聞。",
-                            "No English articles in this digest.",
+                            "整理當下無法取得新聞。",
+                            "News was unavailable when this digest was prepared.",
                           )
-                        : t(
-                            "近 24 小時查無相關新聞",
-                            "No related news in the past 24 hours",
-                          )}
+                        : h.articles.length
+                          ? t(
+                              "這則紀錄沒有中文新聞。",
+                              "No English articles in this digest.",
+                            )
+                          : t(
+                              "近 24 小時查無相關新聞",
+                              "No related news in the past 24 hours",
+                            )}
               </aside>
             )}
             {articles.map(
