@@ -1,3 +1,4 @@
+import { lanPair, Pairing } from "./Pairing";
 import { GoogleLogin } from "./GoogleLogin";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { ArrowRight } from "lucide-react";
@@ -39,6 +40,8 @@ export function WelcomeView({
       <footer inert={preview}>
         {preview ? (
           <button>{t("使用 Google 登入", "Sign in with Google")}</button>
+        ) : lanPair ? (
+          <Pairing en={en} />
         ) : (
           <GoogleLogin en={en} />
         )}

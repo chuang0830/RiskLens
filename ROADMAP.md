@@ -95,7 +95,5 @@
 
 ## 開發環境待辦（未排版本）
 
-- [ ] 設定 Cloudflare Tunnel，讓手機能透過固定的 HTTPS 開發網址測試本機 Google 登入。
-  - 限制開發網址的存取權限，將流量轉送至本機 Vite（5186）。
-  - 設定 Vite 與本機 API 接受指定開發網域，並將 HTTPS 來源加入 Google OAuth 授權的 JavaScript 來源。
-  - 用手機 Safari 驗證登入、重新整理後的登入狀態及本機持倉讀取，確認不使用正式資料庫。
+- [x] 本機手機配對登入。執行 `npm run dev`，電腦在 localhost 登入 Google 後，到設定產生一次性配對碼。手機連上相同可信任 Wi-Fi，開啟 Vite 的 Network 網址輸入配對碼。區網 HTTP 未加密，僅供開發測試。
+- [ ] 用實機 Safari 確認配對、重新整理與本機持倉讀取。

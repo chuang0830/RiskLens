@@ -1,3 +1,4 @@
+import { lanPair, Pairing } from "./Pairing";
 import { articleLanguage } from "../shared/news-language";
 import { NewsRefresh } from "./NewsRefresh";
 import { Subscriptions, type SubscriptionProps } from "./Subscriptions";
@@ -219,6 +220,11 @@ export function Preferences({
           {account && <button onClick={logout}>{t("登出", "Sign out")}</button>}
         </div>
       </div>
+      {import.meta.env.DEV && account && !lanPair && (
+        <article style={{ marginTop: "24px" }}>
+          <Pairing en={p.en} />
+        </article>
+      )}
       <h3>
         <Globe />
         {t("一般", "General")}
@@ -493,34 +499,52 @@ export function Inbox({
   const [testTime, setTestTime] = useState<number>();
   const [events, setEvents] = useState<PriceEvent[]>([]);
   const [error, setError] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const opened = useRef(false);
   useEffect(() => {
     if (demo) return;
     let active = true;
-    pushApi()
-      .then(async (data) => {
-        if (!active) return;
-        setError(false);
-        setEvents(data.events);
-        setTestTime(data.testTime);
-        setDigests(data.digests ?? []);
-        const ids = [...data.events, ...(data.digests ?? [])]
-          .filter((e) => e.id && e.readAt === null)
-          .map((e) => e.id);
-        if (ids.length || data.testUnread) {
-          await pushApi("PATCH", undefined, undefined, {
-            ids,
-            testTime: data.testUnread ? data.testTime : undefined,
-          });
-        }
-        if (active) mark(true);
-      })
-      .catch(() => {
-        if (active) setError(true);
-      });
+    let timer: number | undefined;
+    const loadInbox = (retry: boolean) =>
+      pushApi()
+        .then(async (data) => {
+          if (!active) return;
+          const absent =
+            !!eventId &&
+            !opened.current &&
+            ![...data.events, ...(data.digests ?? [])].some(
+              (item) => item.id === eventId,
+            ) &&
+            "test-" + data.testTime !== eventId;
+          if (absent && retry) {
+            timer = window.setTimeout(() => loadInbox(false), 750);
+            return;
+          }
+          setMissing(absent);
+          setError(false);
+          setEvents(data.events);
+          setTestTime(data.testTime);
+          setDigests(data.digests ?? []);
+          const ids = [...data.events, ...(data.digests ?? [])]
+            .filter((e) => e.id && e.readAt === null)
+            .map((e) => e.id);
+          if (ids.length || data.testUnread) {
+            await pushApi("PATCH", undefined, undefined, {
+              ids,
+              testTime: data.testUnread ? data.testTime : undefined,
+            });
+          }
+          if (active) mark(true);
+        })
+        .catch(() => {
+          if (active) setError(true);
+        });
+    void loadInbox(true);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [demo, refreshInbox, mark]);
+  }, [demo, refreshInbox, mark, eventId]);
   const feed = [
     ...(demo ? tests : testTime ? [new Date(testTime).toISOString()] : []).map(
       (time) => ({
@@ -610,7 +634,6 @@ export function Inbox({
     .sort((a, b) => Date.parse(b.iso) - Date.parse(a.iso));
   const [editing, setEditing] = useState(false);
   const [active, setActive] = useState<(typeof feed)[number]>();
-  const opened = useRef(false);
   useEffect(() => {
     if (!eventId || opened.current) return;
     const found = feed.find((item) => "id" in item && item.id === eventId);
@@ -772,12 +795,23 @@ export function Inbox({
           </button>
         ))}
       </nav>
-      {!feed.some((r) => !filter || r.type === filter) && (
-        <p>
-          {error
-            ? t("無法載入通知紀錄", "Unable to load notifications")
-            : t("目前沒有通知", "No notifications yet")}
+      {eventId && !opened.current && !error ? (
+        <p role="status">
+          {missing
+            ? t(
+                "找不到這則通知，請查看其他紀錄。",
+                "This notification is no longer available.",
+              )
+            : t("載入通知中…", "Loading notification…")}
         </p>
+      ) : (
+        !feed.some((r) => !filter || r.type === filter) && (
+          <p>
+            {error
+              ? t("無法載入通知紀錄", "Unable to load notifications")
+              : t("目前沒有通知", "No notifications yet")}
+          </p>
+        )
       )}
       {Array.from(new Set(feed.map((r) => r.date))).map((day) => {
         const rows = feed.filter(

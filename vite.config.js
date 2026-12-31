@@ -1,3 +1,4 @@
+import { devPair } from "./scripts/dev-pair.js";
 import { localNews, readCurrents } from "./server/currents.js";
 import { manualNews } from "./server/news.js";
 import { version } from "./package.json";
@@ -93,7 +94,9 @@ export default defineConfig(({ mode }) => {
             "CURRENTS_API_KEY",
           ).CURRENTS_API_KEY?.trim();
           const currents = key ? localNews(key) : undefined;
+          const pair = devPair();
           const routes = new Map([
+            ["/api/dev-pair", pair],
             ["/api/auth", onRequest],
             ["/api/v1/push", push],
             ["/api/v1/portfolio", portfolio],
@@ -223,6 +226,7 @@ export default defineConfig(({ mode }) => {
                         }
                       : undefined,
                   DB:
+                    handler === pair ||
                     handler === onRequest ||
                     handler === portfolio ||
                     handler === history ||

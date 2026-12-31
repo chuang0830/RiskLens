@@ -1534,3 +1534,100 @@ test("manual news refresh shows source and delivery status", async ({
   await p.getByRole("switch", { name: "個股訊息" }).click();
   await expect(refresh).toHaveCount(0);
 });
+
+test("warm notification click switches markets, retries late records and keeps a draft", async ({
+  page: p,
+}) => {
+  const now = Date.now();
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.route("**/api/auth", (r) =>
+    r.fulfill({
+      json: {
+        id: "click",
+        email: "click@example.com",
+        expires: now / 1000 + 3600,
+      },
+    }),
+  );
+  await p.route("**/api/v1/portfolio", (r) =>
+    r.fulfill({
+      json: {
+        revision: 1,
+        completed: true,
+        prefs: null,
+        holdings: [],
+        unread: false,
+      },
+    }),
+  );
+  let calls = 0;
+  await p.route("**/api/v1/push", (r) =>
+    r.fulfill({
+      json: {
+        events: [
+          {
+            id: "stop",
+            time: now,
+            side: "stop",
+            currency: "USD",
+            symbol: "VOO",
+            level: "100",
+          },
+        ],
+        digests: (++calls === 1 ? [3] : [3, 2, 1]).map((m) => ({
+          id: "news" + m,
+          market: m,
+          time: now,
+          batch: "manual-1",
+          preview: "新聞",
+        })),
+      },
+    }),
+  );
+  await p.route("**/api/v1/push?digest=*", (r) =>
+    r.fulfill({
+      json: [
+        { id: r.request().url().split("=").pop(), articles: [], name: "Story" },
+      ],
+    }),
+  );
+  await p.goto("http://127.0.0.1:5186/");
+  await p.getByText("新增第一筆持倉", { exact: true }).click();
+  await p.getByLabel("代號").fill("VOO");
+  const click = (id) =>
+    p.evaluate(
+      (id) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = (e) => {
+            port1.close();
+            resolve(e.data);
+          };
+          navigator.serviceWorker.dispatchEvent(
+            new MessageEvent("message", {
+              data: { type: "risklens-open-inbox", id },
+              ports: [port2],
+            }),
+          );
+        }),
+      id,
+    );
+  expect(await click("news2")).toBe("news2");
+  await expect(
+    p.locator(".detail h2").filter({ hasText: "news2" }),
+  ).toBeVisible();
+  await expect(p.locator(".detail nav [aria-pressed=true]")).toHaveText("加密");
+  await click("news1");
+  await expect(
+    p.locator(".detail h2").filter({ hasText: "news1" }),
+  ).toBeVisible();
+  await expect(p.locator(".detail nav [aria-pressed=true]")).toHaveText("美股");
+  await click("stop");
+  await expect(p.getByRole("heading", { name: /VOO 停損通知/ })).toBeVisible();
+  await p.getByText("返回", { exact: true }).click();
+  await click("stop");
+  await expect(p.getByRole("heading", { name: /VOO 停損通知/ })).toBeVisible();
+  await p.getByText("返回", { exact: true }).click();
+  await p.getByText("返回", { exact: true }).click();
+  await expect(p.getByLabel("代號")).toHaveValue("VOO");
+});

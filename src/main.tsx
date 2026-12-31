@@ -1,3 +1,4 @@
+import { lanPair } from "./Pairing";
 import type { Choice } from "./Subscriptions";
 import { usePortfolioSync } from "./usePortfolioSync";
 import { UpdatePrompt } from "./UpdatePrompt";
@@ -115,11 +116,13 @@ function Chart({
   );
 }
 function Sheet({
+  suspended,
   en,
   title,
   close,
   children,
 }: {
+  suspended: boolean;
   en: boolean;
   title: string;
   close: () => void;
@@ -127,8 +130,9 @@ function Sheet({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    ref.current?.showModal();
-  }, []);
+    if (suspended) ref.current?.close();
+    else ref.current?.showModal();
+  }, [suspended]);
   return (
     <dialog
       ref={ref}
@@ -154,10 +158,28 @@ function App({ fresh = false }: { fresh?: boolean }) {
   const [m, select] = useState(0),
     [panel, open] = useState(fresh && params.has("inbox") ? "通知中心" : ""),
     [eventId, selectEvent] = useState(params.get("inbox")),
+    [click, newClick] = useState(0),
     [choices, changeChoices] = useState<Choice[]>([]),
     [tests, record] = useState<string[]>([]),
     [updated, refresh] = useState("2026年12月16日 下午5:34");
   const { prefs, patch } = usePreferences();
+  useEffect(() => {
+    if (!fresh) return;
+    const onClick = (event: MessageEvent) => {
+      const { type, id } = event.data ?? {};
+      if (type !== "risklens-open-inbox" || typeof id !== "string" || !id)
+        return;
+      params.set("inbox", id);
+      history.replaceState(null, "", "/?inbox=" + encodeURIComponent(id));
+      selectEvent(id);
+      newClick((n) => n + 1);
+      open("通知中心");
+      event.ports[0]?.postMessage(id);
+    };
+    navigator.serviceWorker?.addEventListener?.("message", onClick);
+    return () =>
+      navigator.serviceWorker?.removeEventListener?.("message", onClick);
+  }, [fresh]);
   const { en, hidden, base, visible } = prefs,
     t = language(en);
   const hide = (hidden: boolean) => patch({ hidden });
@@ -316,35 +338,36 @@ function App({ fresh = false }: { fresh?: boolean }) {
   const close = () => {
     if (eventId !== null) {
       selectEvent(null);
+      params.delete("inbox");
       history.replaceState(null, "", location.pathname);
     }
     open("");
   };
-  if (panel === "通知中心")
-    return (
-      <Inbox
-        subscriptions={{
-          choices,
-          change: changeChoices,
-          held: holdings
-            .filter((h) => Number(h.q.replaceAll(",", "")) > 0)
-            .map((h) => ({
-              m: h.m,
-              id: h.id,
-              name: quotes[assetKey(h)]?.name || (h.synthetic ? h.id : h.name),
-            })),
-        }}
-        demo={!fresh}
-        zone={prefs.zone}
-        back={close}
-        en={en}
-        hidden={hidden}
-        tests={tests}
-        eventId={eventId}
-        refreshInbox={refreshInbox}
-        mark={mark}
-      />
-    );
+  const inbox = panel === "通知中心" && (
+    <Inbox
+      key={click}
+      subscriptions={{
+        choices,
+        change: changeChoices,
+        held: holdings
+          .filter((h) => Number(h.q.replaceAll(",", "")) > 0)
+          .map((h) => ({
+            m: h.m,
+            id: h.id,
+            name: quotes[assetKey(h)]?.name || (h.synthetic ? h.id : h.name),
+          })),
+      }}
+      demo={!fresh}
+      zone={prefs.zone}
+      back={close}
+      en={en}
+      hidden={hidden}
+      tests={tests}
+      eventId={eventId}
+      refreshInbox={refreshInbox}
+      mark={mark}
+    />
+  );
   if (panel === "設定")
     return (
       <Preferences
@@ -360,8 +383,9 @@ function App({ fresh = false }: { fresh?: boolean }) {
         }}
       />
     );
-  return (
-    <main>
+  // Keep an unfinished trade or holding form mounted behind a notification.
+  const home = (!inbox || action) && (
+    <main hidden={!!inbox}>
       <UpdatePrompt en={en} editing={!!action} />
       <header>
         <button
@@ -806,7 +830,7 @@ function App({ fresh = false }: { fresh?: boolean }) {
         ))}
       </div>
       {action && (
-        <Sheet en={en} title={action.title} close={dismiss}>
+        <Sheet suspended={!!inbox} en={en} title={action.title} close={dismiss}>
           {hidden && action.h ? (
             <p>
               {t(
@@ -837,6 +861,12 @@ function App({ fresh = false }: { fresh?: boolean }) {
         </Sheet>
       )}
     </main>
+  );
+  return (
+    <>
+      {home}
+      {inbox}
+    </>
   );
 }
 const params = new URLSearchParams(location.search);
@@ -872,6 +902,7 @@ async function entry() {
   }
   if (
     !params.has("welcome") &&
+    !lanPair &&
     mobileBrowser &&
     localStorage.getItem("risklens.preview.web") !== "yes"
   )

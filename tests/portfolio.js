@@ -2179,3 +2179,118 @@ test("Cloudflare controls news refresh minutes without changing the default", as
   assert.equal(newsRefreshInterval({ NEWS_REFRESH_MINUTES: " 10 " }), 600000);
   assert.equal(newsRefreshInterval({ NEWS_REFRESH_MINUTES: "1" }), 60000);
 });
+
+test("push clicks focus a live client and navigate only on missing acknowledgement", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const listeners = {},
+    actions = [];
+  let ack = true;
+  const client = {
+    url: "https://example.org/?welcome",
+    async focus() {
+      actions.push("focus");
+    },
+    postMessage(data, [port]) {
+      actions.push(data.id);
+      if (ack) port.postMessage(data.id);
+      port.close();
+    },
+    async navigate(path) {
+      actions.push(path);
+      return client;
+    },
+  };
+  const self = {
+    location: { origin: "https://example.org" },
+    addEventListener: (name, fn) => (listeners[name] = fn),
+    clients: {
+      matchAll: async () => [client],
+      openWindow: async () => actions.push("new"),
+    },
+  };
+  runInNewContext(await readFile("public/sw.js", "utf8"), {
+    self,
+    URL,
+    MessageChannel,
+    setTimeout,
+    clearTimeout,
+  });
+  let job;
+  function click(tag) {
+    listeners.notificationclick({
+      notification: { tag, close() {} },
+      waitUntil(p) {
+        job = p;
+      },
+    });
+    return job;
+  }
+  await click("news2");
+  assert.deepEqual(actions, ["focus", "news2"]);
+  ack = false;
+  await click("price+alert");
+  assert.deepEqual(actions.slice(2), [
+    "focus",
+    "price+alert",
+    "/?inbox=price%2Balert",
+  ]);
+  client.focus = async () => {
+    throw Error("closed");
+  };
+  await click("news3");
+  assert.equal(actions.at(-1), "new");
+});
+
+test("local phone pairing expires, limits guesses and redeems once", async (t) => {
+  const { devPair } = await import("../scripts/dev-pair.js");
+  const { createHash } = await import("node:crypto");
+  const db = await localDatabase();
+  t.after(() => db.dispose());
+  const env = db.env;
+  let now = Date.now();
+  const pair = devPair(() => now);
+  const token = "a".repeat(64);
+  await env.DB.prepare(
+    "INSERT INTO login_sessions(token_hash,subject,email,expires) VALUES(?,?,?,?)",
+  )
+    .bind(
+      createHash("sha256").update(token).digest("base64"),
+      "test",
+      "test@example.com",
+      Math.floor(now / 1000) + 7200,
+    )
+    .run();
+  const phone = "http://192.168.1.101:5186";
+  const call = (body, origin = body ? phone : "http://localhost:5186") =>
+    pair({
+      env,
+      request: new Request(origin + "/api/dev-pair", {
+        method: "POST",
+        headers: {
+          origin,
+          "X-RiskLens": "1",
+          ...(body
+            ? { "content-length": "8" }
+            : { cookie: "risklens_local=" + token }),
+        },
+        body,
+      }),
+    });
+  const issue = async () => (await (await call()).json()).code;
+  const old = await issue();
+  now += 121000;
+  assert.equal((await call(old)).status, 403);
+  const locked = await issue();
+  for (let i = 0; i < 5; i++) await call("00000000");
+  assert.equal((await call(locked)).status, 403);
+  const code = await issue();
+  const [ok, replay] = await Promise.all([call(code), call(code)]);
+  assert.equal(replay.status, 403);
+  const cookie = ok.headers.get("set-cookie").split(";")[0];
+  const user = await auth({
+    env,
+    request: new Request(phone + "/api/auth", { headers: { cookie } }),
+  });
+  assert.equal((await user.json()).id, "test");
+});
